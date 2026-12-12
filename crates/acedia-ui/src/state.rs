@@ -199,7 +199,9 @@ pub struct ApprovalView {
     pub subject: &'static str,
     pub text: Option<String>,
     pub decision: ApprovalDecision,
-    pub risk: u8,
+    /// the risk line and its reasons, computed again when the request is read.
+    pub risk: String,
+    pub risk_reasons: Vec<String>,
     pub decided_by: &'static str,
     pub applied: bool,
     pub read_only: bool,
@@ -212,19 +214,25 @@ impl ApprovalView {
         requests.sort_by_key(|a| std::cmp::Reverse((a.decided_at.unwrap_or(a.created_at), a.id)));
         requests
             .into_iter()
-            .map(|a| Self {
-                review: a.review(),
-                subject: a.review_subject(),
-                read_only: !a.can_review(&holds),
-                text: if a.can_review(&holds) {
-                    a.review_text().map(str::to_owned)
-                } else {
-                    None
-                },
-                decision: a.decision,
-                risk: a.risk,
-                decided_by: a.review_actor(),
-                applied: a.scope_applied_at.is_some(),
+            .map(|a| {
+                // scored again from what the request holds, not from the
+                // number stored with it.
+                let report = a.risk_report();
+                Self {
+                    review: a.review(),
+                    subject: a.review_subject(),
+                    read_only: !a.can_review(&holds),
+                    text: if a.can_review(&holds) {
+                        a.review_text().map(str::to_owned)
+                    } else {
+                        None
+                    },
+                    decision: a.decision,
+                    risk: report.line(),
+                    risk_reasons: report.reasons,
+                    decided_by: a.review_actor(),
+                    applied: a.scope_applied_at.is_some(),
+                }
             })
             .collect()
     }

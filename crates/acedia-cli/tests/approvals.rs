@@ -117,6 +117,10 @@ fn cli_reviews_only_the_named_request_and_reports_committed_decisions() {
     let pending = run(&["approvals", "--task", &task_id, "--pending"], true);
     assert_eq!(pending.lines().count(), 1);
     assert!(pending.starts_with(&malformed.to_string()));
+    // every listed request carries its risk, scored again when it is read.
+    // a scope request is never shown as low.
+    assert!(pending.contains("\trisk "));
+    assert!(history.contains("risk medium 30 / 100"));
     let (revision, saved) = db.load_workspace_at("local").unwrap().unwrap();
     assert_eq!(revision, version + 5);
     assert_eq!(saved.approvals[&second].decision, ApprovalDecision::Denied);

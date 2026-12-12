@@ -755,11 +755,13 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
                 } else {
                     approval.review_text().unwrap_or("input withheld")
                 };
+                // the risk is scored again from what the request holds.
                 println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     approval.id,
                     approval.decision.label(),
                     approval.review_subject(),
+                    approval.risk_report().line(),
                     content,
                     approval.task_id,
                     approval.review_actor()

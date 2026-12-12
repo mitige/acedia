@@ -728,6 +728,53 @@ fn an_unanswerable_waiting_direction_is_listed_for_review_and_can_be_cancelled()
 }
 
 #[test]
+fn the_approvals_panel_shows_the_level_and_the_reasons_of_a_request() {
+    use acedia_core::Approval;
+    let mut f = fixture(TaskPhase::Running);
+    // a command from an earlier build carries the number computed then.
+    let destructive = Id::new_v4();
+    let question = Id::new_v4();
+    {
+        let mut workspace = f.app.workspace.write();
+        workspace.approvals.insert(
+            destructive,
+            Approval::pending(f.first, "bash", "rm -rf /tmp/fixture", 0),
+        );
+        workspace.approvals.insert(
+            question,
+            Approval::pending(f.first, "task scope", "10.0.0.5: fixture request", 35),
+        );
+    }
+    // the panel reads the live workspace. the requests are not saved: the
+    // store keeps the approval history and refuses a hand-made addition.
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0);
+    f.click("ws-4");
+    let shown = f.rendered();
+    // scored again when read: not the stored 0 and 35.
+    assert!(shown.iter().any(|line| line.contains("risk high 70 / 100")));
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("destructive command"))
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("risk medium 30 / 100"))
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("adds a target the agent may contact"))
+    );
+    assert!(!shown.iter().any(|line| line.contains("risk 0 / 100")));
+    assert!(!shown.iter().any(|line| line.contains("risk 35 / 100")));
+    // the stored requests were not changed by reading them.
+    assert_eq!(f.app.workspace.read().approvals[&destructive].risk, 0);
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

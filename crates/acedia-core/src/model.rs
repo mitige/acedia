@@ -695,6 +695,16 @@ impl Approval {
         }
     }
 
+    /// the risk of this request, computed again from what it holds. the
+    /// score stored at creation is not relied on, so a request opened by an
+    /// earlier build is scored by the rules of the one reading it.
+    pub fn risk_report(&self) -> crate::risk::RiskReport {
+        match self.subject.as_str() {
+            "bash" => crate::risk::score_command(&self.detail),
+            other => crate::risk::score_request(other, &self.detail),
+        }
+    }
+
     pub fn pending(task_id: Id, subject: &str, detail: &str, risk: u8) -> Self {
         Self {
             id: Id::new_v4(),
@@ -1668,7 +1678,12 @@ impl Workspace {
     /// a scope or network request never widens scope: it opens a pending
     /// operator approval that the operator must decide.
     pub fn request_scope(&mut self, task_id: Id, subject: &str, target: &str, reason: &str) -> Id {
-        let mut approval = Approval::pending(task_id, subject, &format!("{target}: {reason}"), 35);
+        let mut approval = Approval::pending(
+            task_id,
+            subject,
+            &format!("{target}: {reason}"),
+            crate::risk::score_request(subject, "").score,
+        );
         approval.target = Some(target.to_owned());
         approval.company_id = self.tasks.get(&task_id).map(|task| task.company_id);
         let id = approval.id;
@@ -1790,6 +1805,27 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_is_scored_again_when_it_is_read() {
+        // a request opened by an earlier build carries the number computed
+        // then. the reader scores it again from what it holds.
+        let mut stored = Approval::pending(Id::nil(), "bash", "rm -rf /tmp/fixture", 0);
+        assert_eq!(stored.risk, 0);
+        let report = stored.risk_report();
+        assert_eq!(report.line(), "risk high 70 / 100");
+        assert_eq!(report.level, crate::risk::RiskLevel::High);
+        assert!(report.reasons[0].starts_with("destructive command"));
+        stored.decide(true, "operator");
+        assert_eq!(stored.risk_report().score, 70);
+        let question = Approval::pending(Id::nil(), "operator question", "which host?", 99);
+        assert_eq!(question.risk_report().line(), "risk low 0 / 100");
+        let scope = Approval::pending(Id::nil(), "task scope", "10.0.0.5: fixture", 0);
+        assert_eq!(
+            scope.risk_report().reasons,
+            ["adds a target the agent may contact"]
+        );
+    }
 
     #[test]
     fn a_conversation_keeps_the_last_messages_of_each_task() {

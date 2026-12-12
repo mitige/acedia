@@ -176,6 +176,12 @@ omit `--task` to include all tasks. each row shows the full request id, decision
 
 requests stay pending until reviewed in the application. `operator` is a local actor label, not a remote login. the approval changes use schema 3 without another migration. do not alternate writers with a previous schema-3 build: it does not enforce the same history checks.
 
+### how a request shows its risk
+
+every pending request carries a risk line such as `risk high 70 / 100`, followed by one reason per signal that matched. the score is a fixed estimate, not a model's opinion: a shell command starts at 10 and adds points for a destructive form, a privilege change, reading secrets, a possible upload, a reverse shell pattern, a known scanner or a write to a file. a file write starts at 30 and a sensitive path adds 40. a request the rules do not recognise is never shown as low.
+
+the rules are the same as in the reference application. the score is computed again each time a request is listed, so the approvals panel and `acedia task approvals --pending` score an old request by the rules of the build reading it. a scope request is always medium, because it adds a target the agent may contact.
+
 ### a direction that waits without a request
 
 a direction can wait for an answer when the request that held it can no longer be confirmed, for example after an older home was imported. such a direction is never run again and nothing is inferred for it. because a waiting direction keeps its task from settling, the approvals panel lists it under **pending** as a *waiting direction without a request*.

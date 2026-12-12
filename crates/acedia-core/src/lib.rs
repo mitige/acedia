@@ -5,6 +5,7 @@ pub mod evidence;
 pub mod guard;
 pub mod hypothesis;
 pub mod model;
+pub mod risk;
 pub mod store;
 
 pub use evidence::{

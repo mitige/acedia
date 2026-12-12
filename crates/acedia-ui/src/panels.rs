@@ -1648,11 +1648,10 @@ fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
             .w_full()
             .gap(9.0)
             .child(hairline(theme))
-            .child(event_row(
-                &tag,
-                &format!("risk {} / 100", approval.risk),
-                theme,
-            ));
+            .child(event_row(&tag, &approval.risk, theme));
+        if !approval.risk_reasons.is_empty() {
+            item = item.child(body_text(&approval.risk_reasons.join("; "), theme));
+        }
         if history {
             let status = if approval.applied {
                 "allowed, scope applied"

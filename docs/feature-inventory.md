@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 2 are `implemented` (u055 and u123), 103 are `in_progress` and 37 are `planned`. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 3 are `implemented` (u055, u083 and u123), 102 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -88,7 +88,7 @@ of 142 source-backed rows, 2 are `implemented` (u055 and u123), 103 are `in_prog
 | U080 | `intercept/target_dial.go`, `intercept/target_redirect.go` | `crates/acedia-net/src/resolver.rs` | in_progress |
 | U081 | `guard/guard.go`, `intercept/closed_judge.go` | `crates/acedia-agent/src/runtime/exec.rs` | in_progress |
 | U082 | `intercept/closed_judge.go`, `intercept/prompt.go`, `intercept/review_context.go` | `crates/acedia-core/src/guard.rs` | in_progress |
-| U083 | `intercept/risk.go` | `crates/acedia-core/src/guard.rs` | in_progress |
+| U083 | `intercept/risk.go` | `crates/acedia-core/src/risk.rs` | implemented |
 | U084 | `intercept/stateful_guard.go` | `crates/acedia-agent/src/runtime/exec.rs` | in_progress |
 | U085 | `db/turbo.go`, `server/task_control.go` | `crates/acedia-core/src/store.rs` | in_progress |
 | U086 | `db/intercept_execution.go`, `db/intercept_detail.go`, `db/intercept.go` | `crates/acedia-runtime/src/approvals.rs` | in_progress |

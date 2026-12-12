@@ -1,8 +1,23 @@
-# checkpoint: a waiting direction without a request
+# checkpoint: the risk of a pending request, and an honest inventory
 
-the working tree is based on `85c77c3`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `2690b74`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the risk of a pending request, and an honest inventory
+
+**twenty-nine rows of the inventory looked complete and were not.** they carried no recorded gap, so the list of unfinished work understated it. each one was read against its contract this round. none was complete: they include accounts and login, the live event stream, user-defined tools, the knowledge base, the asset query language, traffic archives, the browser extension and request pacing. every row that is not implemented now records what is missing.
+
+one row is now complete. the risk of a pending request is scored by the same tables, weights and thresholds as the reference application, in a new [risk module](<../crates/acedia-core/src/risk.rs>).
+
+- **what changed.** the earlier score was an approximation with other weights and no reasons: `rm` added 40 and `sudo` 55. a destructive command now reaches high on its own, a privilege change or a read of secrets adds 40, a known scanner 30, and a plain file write 15. a write to a sensitive path is high. an unknown tool, an mcp tool and unreadable input are never shown as low.
+- **scored again when read.** the old number was fixed when a request was created. the approvals panel, the command line listing and the stored request now compute the report again from what the request holds, so an old request is scored by the rules of the build reading it. the number kept at creation agrees with it and is not relied on.
+- **requests that are not tool calls.** a scope request is always medium, because it adds a target the agent may contact. a question to the operator is low.
+- **what was observed.** [six tests](<../crates/acedia-core/src/risk.rs>) of the tables, thresholds, cap and ordering. a stored request with an old number of 0 reads as high. [a worker test](<../crates/acedia-agent/src/runtime/tests.rs>) saw three refused commands stored with the score of their signals, and [a desktop test](<../crates/acedia-ui/src/host/selection_tests.rs>) saw the level and the reasons in the approvals panel without changing the stored requests. the command line listing gained the risk line.
+
+three things in that work corrected the tests rather than the code. a program that is not installed is refused before any request exists, so the scanner case uses an installed program with a scanner name as an argument. `sudo` given as an argument to `echo` is still a privilege signal under the reference rules. and a hand-made request cannot be saved, because the store keeps the approval history.
+
+the inventory now counts 3 implemented rows, 102 in progress and 37 planned. [u083](<feature-inventory.md>) is the third. no other row changed status.
 
 ## a waiting direction without a request
 
@@ -199,7 +214,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 401 tests passed with no failures or ignores: 66 core, 62 network, 7 local laboratory, 13 integrations, 11 standalone llm, 73 agent, 67 runtime, 74 ui, 9 cli integration and 19 verifier tests. all 398 from the previous checkpoint still passed, with three additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 410 tests passed with no failures or ignores: 73 core, 62 network, 7 local laboratory, 13 integrations, 11 standalone llm, 74 agent, 67 runtime, 75 ui, 9 cli integration and 19 verifier tests. all 401 from the previous checkpoint still passed, with nine additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -239,7 +254,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, only received archive verification (u055) and the local test laboratory (u123) are marked implemented. 103 are in progress and 37 are planned. 71 in-progress rows have named test references; 32 do not. the [machine-readable inventory](<feature-inventory.json>) now has 471 references in its rows, up from 462, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 495 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 3 are marked implemented: received archive verification (u055), the risk of a pending request (u083) and the local test laboratory (u123). 102 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 481 references in its rows, up from 471, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 505 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -264,7 +279,11 @@ of the 142 rows, only received archive verification (u055) and the local test la
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `819245d9dd61daf2a29d8b0096900fdf6c86e3a88eb9761ece33e351d2c3ca42`. the llm and verifier hashes did not change. the installer repeated the same 401 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the approvals scene changed because requests now show their level and reasons. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `e6891fef825658e5913060002fd15034e581671c31efe0cedcc06ee112268bcc`. the llm and verifier hashes did not change. the installer repeated the same 410 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: a waiting direction without a request
+
+the earlier verification compared the same twelve rune scenes. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `819245d9dd61daf2a29d8b0096900fdf6c86e3a88eb9761ece33e351d2c3ca42`. the installer repeated 401 tests before copying binaries.
 
 ## previous installation: a real conversation with the main agent
 

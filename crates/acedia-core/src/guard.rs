@@ -436,30 +436,14 @@ impl Guard {
     pub fn approval(&self, task_id: Id, subject: &str, detail: &str) -> Approval {
         // reaching the ask path is itself a requirement for human review.
         // never turn a mandatory question into an implicit turbo approval.
-        Approval::pending(task_id, subject, detail, risk_score(subject, detail))
+        // the score kept with the request is the one computed here. a reader
+        // computes the report again instead of trusting a stored number.
+        let risk = match subject {
+            "bash" => crate::risk::score_command(detail).score,
+            other => crate::risk::score_request(other, detail).score,
+        };
+        Approval::pending(task_id, subject, detail, risk)
     }
-}
-
-pub fn risk_score(subject: &str, detail: &str) -> u8 {
-    let text = format!("{subject} {detail}").to_lowercase();
-    let mut risk = 10_u8;
-    for (needle, score) in [
-        ("rm ", 40),
-        ("sudo", 55),
-        ("curl", 15),
-        ("http", 15),
-        ("sqlmap", 35),
-        ("nuclei", 30),
-        ("nmap", 20),
-        ("--force", 25),
-        ("disab", 45),
-        ("secret", 30),
-    ] {
-        if text.contains(needle) {
-            risk = risk.saturating_add(score);
-        }
-    }
-    risk.min(100)
 }
 
 #[derive(Clone, Debug, Default)]

@@ -924,6 +924,64 @@ fn runtime_with_backend(backend: ExecutionBackend, rules: Vec<InterceptRule>) ->
 }
 
 #[tokio::test]
+async fn a_pending_command_is_stored_with_the_score_of_its_signals() {
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let mut fixture = runtime_with_backend(ExecutionBackend::LocalDevelopmentOnly, vec![]);
+    fixture.runtime = fixture
+        .runtime
+        .clone()
+        .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf());
+    let worker = fixture.worker();
+    let expected = [
+        // the scanner name as an argument: the program has to exist for a
+        // request to be created at all.
+        ("rm -rf /tmp/acedia-fixture", 70),
+        ("whoami --nmap", 40),
+        ("whoami", 10),
+    ];
+    for (command, _) in expected {
+        let refused = fixture
+            .call(&worker, "bash", json!({"command": command}))
+            .await;
+        assert!(
+            matches!(refused.error, Some(ToolError::ApprovalPending(_))),
+            "{command}: {refused:?}"
+        );
+    }
+    let approvals: Vec<_> = fixture
+        .workspace
+        .read()
+        .approvals
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(approvals.len(), expected.len());
+    for approval in &approvals {
+        let (_, score) = expected
+            .iter()
+            .find(|(command, _)| *command == approval.detail)
+            .expect("only the requested commands");
+        // the stored number and the report computed at read agree.
+        assert_eq!(approval.risk, *score, "{}", approval.detail);
+        assert_eq!(approval.risk_report().score, *score);
+    }
+
+    // a command that only looks harmless to a keyword check is not scored
+    // as a destructive one.
+    assert_eq!(acedia_core::risk::score_command("rm notes.txt").score, 10);
+    // a word that merely contains a signal is not the signal.
+    assert_eq!(
+        acedia_core::risk::score_command("echo pseudo-sudoless").score,
+        10
+    );
+    assert_eq!(
+        acedia_core::risk::score_command("echo done > notes").score,
+        25
+    );
+}
+
+#[tokio::test]
 async fn bash_runs_one_simple_command_under_intercept_rules() {
     let root = tempfile::tempdir().unwrap();
     let spill = tempfile::tempdir().unwrap();

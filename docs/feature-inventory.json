@@ -10,7 +10,8 @@
       "integrations": "`config`, `db.Open`, `server.New`, `sandbox`, embedded or external UI.",
       "acedia": "crates/acedia-cli/src/main.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "the command line opens a home and runs one command, and the desktop opens a window. there is no listener to drain, no config snapshot, no secret rotation and no exit code beyond success, refusal and failure"
     },
     {
       "id": "U002",
@@ -20,7 +21,8 @@
       "integrations": "JSON `database`, `skill_dir`, `task_user_agents`; extensive `.env.example` defaults.",
       "acedia": "crates/acedia-cli/src/main.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "configuration is a home directory, a stored model profile and a few stored settings. there is no precedence of environment over a config file, no base-directory rule and no per-task user agent origins"
     },
     {
       "id": "U003",
@@ -43,7 +45,8 @@
       "integrations": "`/setup`, `/login`, auth APIs; `ARTEX_JWT_KEY_DIR`, `ARTEX_TRUSTED_PROXIES`, session cache.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "there are no accounts, login, sessions or break-glass identity. the desktop and the command line run as the local user of the machine"
     },
     {
       "id": "U005",
@@ -53,7 +56,8 @@
       "integrations": "Chat/activity/logout streams, System → Logs.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "there is no http origin policy and no event stream. backend logs are the audit chain and the activity pages read from sqlite"
     },
     {
       "id": "U006",
@@ -290,7 +294,8 @@
       "integrations": "Norma `RenderDeferredToolsBlock`, `SearchExtraTools`, `ExecuteExtraTool`.",
       "acedia": "crates/acedia-agent/src/engine.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "there is no deferred tool block, no skill index in a prompt and no replay of skill unlocks"
     },
     {
       "id": "U020",
@@ -332,7 +337,8 @@
       "integrations": "Tools UI, agent bindings, sandbox/proxy, encrypted custom config.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "user-defined shell, command, python and http tools do not exist"
     },
     {
       "id": "U023",
@@ -595,7 +601,8 @@
       "integrations": "`knowledge_lookup`, planner and workers.",
       "acedia": "crates/acedia-agent/src/engine.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "search_knowledge is registered without a handler. no att&ck, wstg or cwe data is bundled"
     },
     {
       "id": "U042",
@@ -700,7 +707,8 @@
       "integrations": "Assets and task-assets pages, `list_assets`.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "there is no asset search query language. assets are listed and filtered by kind and scope only"
     },
     {
       "id": "U048",
@@ -710,7 +718,8 @@
       "integrations": "Asset Interception UI, target gate, `insert_assets`, sandbox deny rules.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "scope rules are host patterns: exact, wildcard suffix and cidr, with deny before allow. fuzzy domain, ip and url matching, ordering by specificity and address resolution are missing"
     },
     {
       "id": "U049",
@@ -1010,7 +1019,8 @@
       "integrations": "Task archive package/restore.",
       "acedia": "crates/acedia-net/src/traffic.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "traffic moves between homes as har 1.2 through the sealed traffic book. there is no portable archive with rewrite provenance or exact-host import"
     },
     {
       "id": "U063",
@@ -1065,7 +1075,8 @@
       "integrations": "Chrome extension → `POST /api/traffic/ingest`.",
       "acedia": "crates/acedia-net/src/traffic.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "no browser extension exists and no external traffic can be ingested"
     },
     {
       "id": "U067",
@@ -1186,7 +1197,8 @@
       "integrations": "Worker `proxyEnv`, `intercept` hook `AfterDial`.",
       "acedia": "crates/acedia-net/src/traffic.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "request pacing is off in this build. no command is paced through the recording proxy"
     },
     {
       "id": "U075",
@@ -1196,7 +1208,8 @@
       "integrations": "DB intercept rules, Norma hooks, approval records.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "intercept rules are stored and deny, ask or allow a command by string, regular expression or argv prefix, with deny first. priority order, first-match persistence and the compound command evaluator are missing"
     },
     {
       "id": "U076",
@@ -1220,7 +1233,8 @@
       "integrations": "`create_*`, `update_*` skills/custom tools/MCP.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "skills, tools and mcp servers cannot be changed from the application, so there is no approval for such a change"
     },
     {
       "id": "U078",
@@ -1230,7 +1244,8 @@
       "integrations": "Bash, shell, Monitor, WebFetch, custom/MCP, deferred unwrapping.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "a command names its targets through urls, host and port, and bare addresses. the bounded lexical scanners for tool json and the lists of known tools are missing"
     },
     {
       "id": "U079",
@@ -1284,7 +1299,8 @@
       "integrations": "LLM profile/provider, approval history.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "there is no model judge for a command no rule decides. such a command waits for the operator"
     },
     {
       "id": "U083",
@@ -1292,9 +1308,21 @@
       "behavior": "Deterministic pending-action risk display.",
       "invariants": "0–100 low<30/medium30–69/high≥70; additive shell patterns, base shell10, destructive+60, scanners+30, file writes30 (+40 sensitive), unknown/MCP≥30. Score recomputed at read, not stored.",
       "integrations": "Approval UI, judge/Telegram summaries.",
-      "acedia": "crates/acedia-core/src/guard.rs",
-      "state": "in_progress",
-      "verification": []
+      "acedia": "crates/acedia-core/src/risk.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_core::risk::tests::a_shell_command_scores_from_its_signals_and_each_signal_counts_once",
+        "acedia_core::risk::tests::privilege_secrets_exfiltration_and_scanners_add_up_in_table_order",
+        "acedia_core::risk::tests::file_writes_and_redirects_are_scored_and_harmless_ones_are_not",
+        "acedia_core::risk::tests::web_mcp_unknown_and_unreadable_inputs_score_medium_or_more",
+        "acedia_core::risk::tests::levels_and_the_cap_follow_the_thresholds",
+        "acedia_core::risk::tests::the_requests_of_this_application_are_scored_without_a_tool_call",
+        "acedia_core::model::tests::a_request_is_scored_again_when_it_is_read",
+        "acedia_agent::runtime::tests::a_pending_command_is_stored_with_the_score_of_its_signals",
+        "acedia_ui::host::selection_tests::the_approvals_panel_shows_the_level_and_the_reasons_of_a_request",
+        "acedia_cli::tests::approvals::cli_reviews_only_the_named_request_and_reports_committed_decisions"
+      ],
+      "remaining": null
     },
     {
       "id": "U084",
@@ -1487,7 +1515,8 @@
       "integrations": "Optional provider API key/proxy/custom endpoint.",
       "acedia": "crates/acedia-llm/src/transport.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "a profile named as a bedrock gateway is sent as an openai chat-completions request and nothing else. there is no aws signature, eventstream decoding, thinking-field mapping or single fallback to another request shape"
     },
     {
       "id": "U099",
@@ -1501,7 +1530,8 @@
         "acedia_runtime::tests::desk::a_profile_can_be_edited_or_removed_and_a_chain_bound_to_one_task",
         "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
         "acedia_ui::host::selection_tests::a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task"
-      ]
+      ],
+      "remaining": "a chain is tried in order with optional rotation, a profile that failed three times running is skipped for thirty seconds, and an insufficient context member is skipped. priorities, failover after a partial stream, persistent circuit breakers and cooldown tiers are missing"
     },
     {
       "id": "U100",
@@ -1534,7 +1564,8 @@
       "integrations": "`ARTEX_CONTEXT_TELEMETRY`, `_BOUNDED_CONTEXT`, `_CACHE_PREFIX`, `_COMPACTION_MEMO`; `/api/llm/context/*`.",
       "acedia": "crates/acedia-llm/src/pool.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "usage is recorded per call with input, output and cache tokens. the size-only context composition metrics are missing"
     },
     {
       "id": "U103",
@@ -1652,7 +1683,8 @@
       "integrations": "Notifications page, report URL/link-back, `notification_deliveries`.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "no notification channel, outbox or digest exists"
     },
     {
       "id": "U113",
@@ -1715,7 +1747,8 @@
       "integrations": "`mcp__browser__*` tool names by discovery and the shared-browser start lock.",
       "acedia": "crates/acedia-integrations/src/skills.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "no shared browser and no operator takeover exist. the browser panel reports that they are unavailable"
     },
     {
       "id": "U119",
@@ -1735,7 +1768,8 @@
       "integrations": "Tasks archive panel, evidence/traffic archive, side-question persistence.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "a task exports markdown, csv and json reports, and its evidence exports as a findings archive. no archive restores a task with its traffic, evidence and graph"
     },
     {
       "id": "U121",
@@ -1778,7 +1812,8 @@
       "integrations": "Shell/iptables/nftables and DB hardening notes.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "no deployment hardening examples and no network-level egress lists are shipped"
     },
     {
       "id": "U125",
@@ -1859,7 +1894,8 @@
       "integrations": "Global target posture banner and links to Tasks.",
       "acedia": "crates/acedia-ui/src/panels.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "the tasks panel shows the authorization and target gate of the selected task. there is no count of unfinished ungated and turbo tasks across the shell"
     },
     {
       "id": "U131",
@@ -1934,7 +1970,8 @@
       "integrations": "Task graph, finding lineage, React Flow.",
       "acedia": "crates/acedia-ui/src/panels.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "the exploration panel draws the goals, directions and facts of a task as a layered graph with a read-only detail. digest folding, positions kept across refreshes and a drawer for folded nodes are missing"
     },
     {
       "id": "U135",
@@ -1949,7 +1986,8 @@
         "acedia_agent::engine::tests::an_idle_task_is_answered_from_its_recorded_state_without_tools",
         "acedia_runtime::tests::desk::a_conversation_is_stored_with_the_task_and_survives_a_restart",
         "acedia_ui::host::selection_tests::the_chat_panel_holds_a_real_conversation_on_the_engine_thread"
-      ]
+      ],
+      "remaining": "the conversation with the main agent is stored and answered, without tools when the task is idle. there is no streaming, no follow-up queue and no independent context snapshot"
     },
     {
       "id": "U136",
@@ -1982,7 +2020,8 @@
       "integrations": "Agents list/detail, chat agent selection.",
       "acedia": "crates/acedia-ui/src/panels.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "the prompt, turns, run seconds, wrap-up text, tool binding and triggers of an agent cannot be edited. the model chain, the budget and the constraints of a task can"
     },
     {
       "id": "U138",
@@ -2036,7 +2075,8 @@
       "integrations": "`ARTEX_SKILL_DIR`, DB skill usage/visibility, optional MCP unlock.",
       "acedia": "crates/acedia-integrations/src/skills.rs",
       "state": "in_progress",
-      "verification": []
+      "verification": [],
+      "remaining": "no skill playbooks are bundled or loaded"
     },
     {
       "id": "U142",
