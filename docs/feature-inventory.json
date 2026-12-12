@@ -1,0 +1,2138 @@
+{
+  "upstream_commit": "e847595863762a17a5772f5601dc235c467f15b2",
+  "subsystem_count": 142,
+  "rows": [
+    {
+      "id": "U001",
+      "upstream": "cmd/artex/main.go",
+      "behavior": "Main panel startup, flags, config snapshot, process exit codes, graceful drain.",
+      "invariants": "Seals sensitive process environment before listeners; default `127.0.0.1:8787`; rejects insecure `-addr` outside private CIDRs unless overridden; signal/cancel handling and 5-minute listener stop, plus agent drain. Optional `-rotate-secrets`.",
+      "integrations": "`config`, `db.Open`, `server.New`, `sandbox`, embedded or external UI.",
+      "acedia": "crates/acedia-cli/src/main.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U002",
+      "upstream": "config/config.go`, `config/task_user_agents.go`, `config.example.json`, `.env.example",
+      "behavior": "File/env configuration and effective-path resolution.",
+      "invariants": "Env wins: `ARTEX_CONFIG`, `ARTEX_PG_DSN`, component DSN vars, file values. Base directory is executable directory except `go run`; keys never live in browsable data dir. Redacts DSN credentials/query secrets. Per-task UA origins are exact scheme/host/port, validated live at startup.",
+      "integrations": "JSON `database`, `skill_dir`, `task_user_agents`; extensive `.env.example` defaults.",
+      "acedia": "crates/acedia-cli/src/main.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U003",
+      "upstream": "server/server.go`, `server/routes.go`, `server/perm/perm.go",
+      "behavior": "JSON HTTP API with ~300 method/path registrations, middleware, SSE, settings and orchestration.",
+      "invariants": "Every route gets `Public` or `Authenticated`; a route without a permission is denied, not accidentally public. Global JSON body cap is 32 MiB; API is independent of public SPA static files.",
+      "integrations": "Browser `web/src/lib/api*`, CLI/MCP clients, JWT middleware.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::step_runs_planner_and_worker_then_persists_their_traces"
+      ],
+      "remaining": "no json http api, route permission middleware, sse or settings endpoints exist yet; the shared runtime handlers are the only surface"
+    },
+    {
+      "id": "U004",
+      "upstream": "server/auth.go`, `db/users.go`, `db/migrations/0029_users.sql",
+      "behavior": "First-run setup, login, password change/logout, sessions and break-glass identity storage.",
+      "invariants": "Setup token goes only to stderr; bcrypt password 12 runes–72 bytes; seven-day HS256 bearer JWT with DB-backed `jti`, password version, expiry/revocation and disabled-user checks. Last enabled break-glass account cannot be disabled. `Authorization` only—no session in URL or cookie.",
+      "integrations": "`/setup`, `/login`, auth APIs; `ARTEX_JWT_KEY_DIR`, `ARTEX_TRUSTED_PROXIES`, session cache.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U005",
+      "upstream": "server/server.go` (CORS and SSE), `server/logsink.go`, `db/logs.go",
+      "behavior": "Same-origin policy, SSE streams, persistent/live backend logs.",
+      "invariants": "Bearer-authenticated SSE (EventSource polyfill in UI), strict same-origin or loopback-development exception; no arbitrary reflected origins. Logs restore recent DB rows into an in-memory stream.",
+      "integrations": "Chat/activity/logout streams, System → Logs.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U006",
+      "upstream": "server/webui_embed.go`, `server/webui_stub.go`, `server/webui_assets.go",
+      "behavior": "Serves static Next.js UI when built with `embedui`; development stub otherwise.",
+      "invariants": "Exact asset then route `index.html`, `.html`, SPA fallback; immutable caching for content-hashed assets and gzip for compressible content. SPA public, API still authenticated.",
+      "integrations": "`web/out` copied to `server/webui/dist`; release and Docker build paths.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U007",
+      "upstream": "server/ready.go`, health handling in `server/server.go",
+      "behavior": "Liveness and readiness for operators/load balancers.",
+      "invariants": "`/api/health` public JSON with build and provider state; `/api/ready` performs only a cached 1-second PostgreSQL ping and starts no application work.",
+      "integrations": "Docker/Kubernetes health probes.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U008",
+      "upstream": "server/manager.go`, `server/sandbox.go",
+      "behavior": "Central runtime manager: stores, traffic/enrichment/proxy/DNSLog/browser lifecycle, shared sandbox executor and current settings.",
+      "invariants": "Settings apply to newly built runtimes; missing required runner fails closed rather than local fallback. Manages capture CA/token and per-task scope refresh.",
+      "integrations": "Agent constructors, sandbox runner, traffic and evidence, DB stores.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::a_fresh_home_has_no_profiles_and_makes_no_request",
+        "acedia_runtime::tests::capture_serves_only_started_authorized_tasks",
+        "acedia_runtime::tests::step_runs_planner_and_worker_then_persists_their_traces",
+        "supervisor::tests::a_supervised_proxy_binds_both_listeners_and_stops"
+      ],
+      "remaining": "the runtime binds database, sealed secrets, traffic, evidence, model pool and engine without startup requests; the recording certificate authority, the capture lifecycle and the per-task scope refresh exist; the container runner is missing"
+    },
+    {
+      "id": "U009",
+      "upstream": "server/engine.go`, `server/engine_*.go",
+      "behavior": "Per-task autonomous loop, pause/resume, worker dispatch, intent completion, endgame settlement, budget accounting.",
+      "invariants": "One planner plus N workers, trigger-driven planning rather than a chat-only loop; all goals proven or explicit timeout/budget settlement controls termination. Crash restore resets orphaned claims to open. Uses task-scoped contexts and named cancellation causes.",
+      "integrations": "`agent.Planner`, workers, PostgreSQL intent store, sandbox, scheduler.",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::activity::worker_failure_stops_the_batch_and_restart_replays_only_the_receipt",
+        "acedia_runtime::tests::activity::planner_action_is_not_repeated_or_claimed_when_its_receipt_is_deferred",
+        "acedia_runtime::tests::activity::an_operator_question_stops_the_batch_without_inventing_an_observation",
+        "acedia_runtime::tests::finding_reports::failed_report_audit_rolls_back_both_copies_and_stops_the_batch",
+        "acedia_runtime::tests::finding_reports::report_receipt_recovery_does_not_repeat_the_committed_write",
+        "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
+        "acedia_agent::engine::tests::a_failed_model_call_releases_its_claim_for_a_later_round",
+        "acedia_runtime::tests::desk::the_engine_loop_advances_a_running_task_and_leaves_an_idle_one_alone",
+        "acedia_runtime::tests::desk::the_engine_loop_reports_a_failing_task_and_stops_stepping_it"
+      ],
+      "remaining": "mock rounds stop on a failed receipt or operator question and retain the spent budget. these checks do not prove an autonomous multi-worker loop, orphan recovery, named cancellation or endgame settlement. a spent budget settles the task before another planner round, a failed model call releases its claim, and a background loop steps running tasks until they are paused, settled, out of budget, idle for three rounds or failing for three steps. the loop is one thread per desktop session and is not a cross-process execution lease"
+    },
+    {
+      "id": "U010",
+      "upstream": "server/scheduler.go`, `db/intent_schedule.go`, `db/tasks.go",
+      "behavior": "Global task concurrency, delayed intents and persistence.",
+      "invariants": "Worker count is a setting applied to new tasks; intents have leases/schedules and bounded retries; task pause state survives restart.",
+      "integrations": "Task create/control UI, templates and `Auto`.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::controls::failed_stop_keeps_local_pause_but_never_claims_a_durable_pause",
+        "acedia_runtime::tests::controls::reviewed_pause_survives_restart_and_a_second_reviewer_cannot_resume_twice",
+        "acedia_ui::host::selection_tests::a_resume_cannot_accept_scope_added_after_the_click",
+        "acedia_ui::host::selection_tests::a_stale_resume_cannot_release_a_later_pause_in_the_same_second"
+      ],
+      "remaining": "a saved pause survives restart. the current task configuration and last transition guard desktop resumes. a failed pause write stops this runtime only. global admission limits, delayed intents, lease recovery and bounded retry scheduling are not established"
+    },
+    {
+      "id": "U011",
+      "upstream": "server/orchestration.go",
+      "behavior": "Cross-task spawning, inspection and control for orchestrating agents.",
+      "invariants": "Reuses the same per-task stores instead of duplicating graph read logic; `Auto` never receives shell/file/WebFetch, only orchestration/platform/domain tools.",
+      "integrations": "Chat `Auto`, custom agents, task and reporting tools.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::pause_resume_and_decisions_follow_their_contracts",
+        "acedia_agent::runtime::tests::the_main_agent_can_hold_back_or_cancel_an_open_direction",
+        "acedia_runtime::tests::desk::an_operator_can_hold_back_resume_or_cancel_a_direction",
+        "acedia_ui::host::selection_tests::an_operator_can_pause_resume_and_cancel_a_direction",
+        "acedia_runtime::tests::desk::a_waiting_direction_without_a_request_can_be_cancelled_and_lets_the_task_settle",
+        "acedia_runtime::tests::desk::a_direction_waiting_on_an_answerable_request_is_answered_in_review",
+        "acedia_ui::host::selection_tests::an_unanswerable_waiting_direction_is_listed_for_review_and_can_be_cancelled"
+      ],
+      "remaining": "spawn_task creates an unauthorized draft and pause_task pauses through the engine document; the other cross-task orchestration tools, evidence report writing and the auto role are missing. pause_intent and cancel_intent have handlers for the main agent, and an operator can pause, resume or cancel an open direction from the desktop and the cli. a paused direction is not claimed until it is resumed. a running direction is stopped with kill_work. there is no scheduled resume"
+    },
+    {
+      "id": "U012",
+      "upstream": "db/db.go`, `db/migrate.go`, `db/schema.sql`, `db/migrations/*.sql",
+      "behavior": "PostgreSQL open/pool, base schema, forward-only migrations and built-in seed data.",
+      "invariants": "Idempotent base schema each startup; advisory lock pinned to one connection; applied filename+SHA-256 must match; unknown future migration blocks old binary; max 32 connections. `schema.sql` and migration `0031_task_turbo.sql` cover the current graph.",
+      "integrations": "`pgx`, PostgreSQL 16; tests use per-package DBs.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::store::activity::tests::migration_failure_preserves_version_two_and_read_only_inspection_never_upgrades",
+        "acedia_core::store::activity::tests::legacy_ties_survive_atomic_migration_and_limits_do_not_wrap",
+        "acedia_core::store::tests::report_format_is_authenticated_and_v1_readers_cannot_discard_report_fields"
+      ],
+      "remaining": "sqlite upgrades the local schema atomically, retaining legacy tool rows. the summary reader refuses obsolete versions. postgres pooling, advisory locks, seed data and validation of previously applied migration hashes are not covered. reports require a newer authenticated snapshot format, not a change to the sqlite schema"
+    },
+    {
+      "id": "U013",
+      "upstream": "agent/goals.go`, `agent/planner.go`, `agent/worker.go`, `agent/mainagent.go`, `agent/retester.go",
+      "behavior": "Goal decomposition, planner intent production, worker execution, task chat and retest roles.",
+      "invariants": "Goals own final reachability statements and constraints; planner writes intents/facts/goals and validates queue; workers execute real tools with 30-minute default budget; main agent is task-local human interface; retester is standalone.",
+      "integrations": "Norma `agentcore`, exploration/asset stores, hooks and traffic/evidence.",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::engine::tests::worker_tool_calls_execute_through_the_runtime",
+        "acedia_agent::engine::tests::planner_round_adds_intents_through_tools",
+        "acedia_agent::engine::tests::a_worker_run_stops_at_its_wall_clock_limit",
+        "acedia_agent::engine::tests::stale_claim_results_are_not_written_back",
+        "acedia_runtime::tests::worker_evidence_survives_restart_and_planner_checks_the_record",
+        "acedia_runtime::tests::finding_reports::malformed_report_calls_cannot_echo_untrusted_arguments_into_history_or_receipts",
+        "acedia_runtime::tests::finding_reports::worker_and_planner_replace_a_sealed_report_across_restarts_without_copying_private_text",
+        "acedia_agent::engine::tests::a_task_whose_goals_are_met_settles_without_another_model_call",
+        "acedia_agent::engine::tests::met_goals_wait_for_running_work_and_for_an_operator_answer",
+        "acedia_ui::host::selection_tests::a_settled_task_shows_its_outcome_gets_a_goal_and_can_be_reopened",
+        "acedia_runtime::tests::desk::a_settled_task_can_be_given_a_goal_and_reopened",
+        "acedia_agent::engine::tests::the_main_agent_answers_with_tools_and_steers_without_widening_the_task",
+        "acedia_agent::engine::tests::an_idle_task_is_answered_from_its_recorded_state_without_tools",
+        "acedia_runtime::tests::desk::a_conversation_is_stored_with_the_task_and_survives_a_restart",
+        "acedia_ui::host::selection_tests::the_chat_panel_holds_a_real_conversation_on_the_engine_thread"
+      ],
+      "remaining": "a mock worker reports a finding through the tool loop and a planner rechecks it after restart. the goals role, main-agent chat, retester role, crash restore beyond expired claims and endgame settlement are missing. the main agent role runs as the conversation with the operator of a running or idle task: it reads the task and steers its directions with twelve fixed tools. the goals, retester, auto and pentest roles do not run"
+    },
+    {
+      "id": "U014",
+      "upstream": "agent/prompt.go`, `agent/promptcatalog.go",
+      "behavior": "Role prompt templates and DB-editable prompt catalog.",
+      "invariants": "`goals`, `planner`, `mainagent`, `worker`, `auto`, `pentest` prompt bodies seeded only if absent. Code-fixed traffic/artifact/untrusted-output tails cannot be removed via UI. `Auto` is dispatch-only; `pentest` is solo planner/executor.",
+      "integrations": "`agent_prompts`, versions, `{{.Goal}}`, `{{.Description}}`, `{{.Now}}`.",
+      "acedia": "crates/acedia-agent/src/prompts.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::prompts::tests::code_owned_tails_are_always_present",
+        "acedia_agent::prompts::tests::the_wrap_up_round_opens_no_direction_and_reports_no_finding"
+      ],
+      "remaining": "worker and planner bodies carry code-owned untrusted-data tails; the database-editable prompt catalog, versions, rollback, auto and pentest bodies and template variables are missing. a code-owned wrap-up prompt exists for the closing round of a task. the database-editable prompt catalog is missing"
+    },
+    {
+      "id": "U015",
+      "upstream": "server/server.go` (agent/conversation APIs), `server/triggers.go`, `db/triggers.go`, `db/conversation.go",
+      "behavior": "Built-in/custom agent records, chat conversations, schedules and event triggers.",
+      "invariants": "Custom agents share chat runtime, not planner role. Triggers on cron and findings have persisted enabled state/message and per-run error handling; standalone retester uses an independent conversation.",
+      "integrations": "System → Agent editor, Chat, finding events.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::pause_resume_and_decisions_follow_their_contracts",
+        "acedia_runtime::tests::activity::an_operator_question_stops_the_batch_without_inventing_an_observation",
+        "acedia_agent::engine::tests::the_main_agent_answers_with_tools_and_steers_without_widening_the_task",
+        "acedia_agent::engine::tests::an_idle_task_is_answered_from_its_recorded_state_without_tools",
+        "acedia_runtime::tests::desk::a_conversation_is_stored_with_the_task_and_survives_a_restart",
+        "acedia_ui::host::selection_tests::the_chat_panel_holds_a_real_conversation_on_the_engine_thread"
+      ],
+      "remaining": "ask_operator holds an intent and an operator answer returns it to the frontier; conversations, chat agents, schedules and event triggers are missing. the operator and the main agent of a task exchange messages that are stored with the task, kept to the last 200 per task and answered on the engine thread. the main agent cannot change goals, widen scope, contact a target or report a finding. there are no chat triggers, no conversation list across tasks and no streaming reply"
+    },
+    {
+      "id": "U016",
+      "upstream": "agent/tools.go`, `agent/tools_insert.go",
+      "behavior": "Core exploration/asset/finding/goal/credential tool implementations.",
+      "invariants": "Compact graph includes lineage/yields, inherited related-task data and limits; write tools require the relevant store/context; direction fingerprints three repeated no-yield attempts as stagnation; exact asset types `root_domain`, `ip`, `subdomain`, `app`, `service`, `endpoint`.",
+      "integrations": "DB graph/assets, intercept rules, findings/evidence, traffic.",
+      "acedia": "crates/acedia-agent/src/runtime/write.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::credentials_are_sealed_and_never_enter_traces_or_activity",
+        "acedia_agent::runtime::tests::fact_provenance_follows_recorded_tool_output",
+        "acedia_agent::runtime::tests::goals_assets_coverage_and_scope_requests_keep_their_contracts",
+        "acedia_agent::runtime::tests::hypotheses_absorb_verified_evidence_and_drive_sub_objectives",
+        "runtime::tests::evidence_binds_once_and_rejects_incomplete_or_foreign_records",
+        "acedia_agent::runtime::tests::evidence::reports::rejected_report_arguments_do_not_drop_invalid_claims_or_mutate_a_finding",
+        "acedia_agent::runtime::tests::evidence::reports::report_replaces_markdown_without_changing_triage_or_the_initial_evidence",
+        "acedia_agent::runtime::tests::evidence::reports::report_requires_one_matching_node_and_finding_of_the_live_owner",
+        "acedia_runtime::tests::desk::an_operator_intent_keeps_its_text_and_reaches_the_worker",
+        "acedia_agent::runtime::tests::the_main_agent_can_hold_back_or_cancel_an_open_direction",
+        "acedia_runtime::tests::desk::an_operator_can_hold_back_resume_or_cancel_a_direction",
+        "acedia_ui::host::selection_tests::an_operator_can_pause_resume_and_cancel_a_direction"
+      ],
+      "remaining": "expand_digest, report_planning_wait, knowledge_lookup, dnslog, the ghidra, mcp, skill, custom-tool and interactive shell tools return an explicit not-implemented or capability error; inherited related-task data and compact-graph limits are partial. an operator can queue a direction with its summary and details from the desktop and the cli. the upstream insert and digest tools are still missing"
+    },
+    {
+      "id": "U017",
+      "upstream": "agent/toolcatalog.go`, `server/server.go` (tool APIs), `db/tools.go",
+      "behavior": "Built-in catalog seeds, DB descriptions/schema/default overrides, per-agent binding and custom tools.",
+      "invariants": "Handler and key stay code-owned; DB changes prose/schema defaults and enabled/binding only. General Norma tools are not seeded; coverage tools disappear if coverage disabled. Scalar defaults only; array/object defaults are not merged.",
+      "integrations": "System → Tools, agent assembly, user custom tools.",
+      "acedia": "crates/acedia-agent/src/tools.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::tools::tests::every_upstream_domain_tool_name_is_registered",
+        "acedia_agent::runtime::tests::every_implemented_tool_is_bound_to_a_role_and_reaches_its_handler",
+        "acedia_agent::runtime::tests::unimplemented_and_unconfigured_tools_fail_explicitly",
+        "acedia_agent::runtime::tests::nuclei::nuclei_scan_names_each_missing_capability_before_reading_a_target",
+        "acedia_agent::runtime::tests::nuclei::nuclei_scan_passes_only_explicitly_allowed_targets_to_the_scanner",
+        "acedia_agent::runtime::tests::nuclei::a_clean_scan_covers_its_targets_and_is_not_repeated_for_a_day",
+        "acedia_agent::runtime::tests::nuclei::company_assets_are_scanned_in_scope_without_being_listed",
+        "acedia_agent::runtime::tests::nuclei::a_failed_scan_proves_nothing_and_is_not_remembered",
+        "acedia_agent::runtime::tests::nuclei::an_oversized_output_is_not_ingested_and_covers_nothing",
+        "acedia_agent::runtime::tests::nuclei::an_intercept_rule_can_deny_the_scanner",
+        "acedia_agent::runtime::tests::nuclei::a_missing_capture_listener_stops_the_scan_before_the_program",
+        "acedia_agent::runtime::tests::nuclei::nuclei_scan_refuses_targets_that_are_not_scan_targets"
+      ],
+      "remaining": "the catalog, role bindings and parameter schemas are code-owned; database description, schema-default and enable overrides, per-agent binding and custom tools are missing. nuclei_scan is an acedia addition with a complete handler. it was observed only with a local stand-in program"
+    },
+    {
+      "id": "U018",
+      "upstream": "agent/assembly.go`, `server/assembly.go",
+      "behavior": "Final tool assembly and deferred discovery.",
+      "invariants": "Base + host + skills/MCP/custom → DB filter/override → optional Tool RAG → finding workflow → panic guard. `mcp__server__tool` schemas are deferred; direct names are listed; skill-gated names unlock only after `Skill`. Tool handlers’ panic becomes an ordinary tool error.",
+      "integrations": "`agent_visibility`, `tools`, MCP and skills, shared browser.",
+      "acedia": "crates/acedia-agent/src/runtime/mod.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::admission_requires_authorization_a_live_claim_and_the_role_binding"
+      ],
+      "remaining": "tools assemble by role binding at call time; host, skill, mcp and custom tool layers, tool rag, finding workflow gating and panic guards are missing"
+    },
+    {
+      "id": "U019",
+      "upstream": "agent/deferred.go",
+      "behavior": "Deferred-MCP system block and skill unlock restoration.",
+      "invariants": "Names-only skill index capped at 1,200 bytes; global deferred block is last prompt segment with cache boundary covering the full fixed prefix. Resumed sessions replay previous `Skill` calls to restore unlocks.",
+      "integrations": "Norma `RenderDeferredToolsBlock`, `SearchExtraTools`, `ExecuteExtraTool`.",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U020",
+      "upstream": "server/orchestration.go` (tool section)",
+      "behavior": "Fourteen cross-task orchestration tools and evidence/report-writing interface.",
+      "invariants": "Explicit task IDs; temporary `ToolSet` redirects graph reads to selected task; pause/spawn are real engine actions, not text suggestions. Legacy report writer takes graph node ID while traffic tools take standalone finding ID.",
+      "integrations": "`Manager`, `Engine`, selected task stores.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::pause_resume_and_decisions_follow_their_contracts",
+        "acedia_agent::runtime::tests::evidence::reports::report_replaces_markdown_without_changing_triage_or_the_initial_evidence",
+        "acedia_agent::runtime::tests::evidence::reports::report_requires_one_matching_node_and_finding_of_the_live_owner",
+        "acedia_agent::runtime::tests::evidence::reports::standalone_report_reads_and_appends_refuse_a_mismatched_finding_key",
+        "acedia_runtime::tests::finding_reports::competing_report_writers_publish_exactly_one_revision_and_one_success",
+        "acedia_runtime::tests::finding_reports::direct_report_commit_precedes_its_receipt_and_rejects_a_stale_second_writer",
+        "acedia_runtime::tests::finding_reports::worker_and_planner_replace_a_sealed_report_across_restarts_without_copying_private_text",
+        "acedia_agent::runtime::tests::the_main_agent_can_hold_back_or_cancel_an_open_direction",
+        "acedia_runtime::tests::desk::an_operator_can_hold_back_resume_or_cancel_a_direction",
+        "acedia_ui::host::selection_tests::an_operator_can_pause_resume_and_cancel_a_direction"
+      ],
+      "remaining": "the planner and worker replace a report by finding node id. stored traffic reads and appends take the standalone id. same-task ownership and workspace revision are checked on report save. the full set of fourteen tools, selected-task redirection, cross-task authorization and inherited evidence behavior are not established"
+    },
+    {
+      "id": "U021",
+      "upstream": "server/platform_tools.go",
+      "behavior": "Platform mutation tools for `Auto`: skills, custom tools, MCP, global asset deletion and MCP status.",
+      "invariants": "DB-defined tool names/config supported, but required-sandbox stdio runtime profiles are administrator-only. Exact-host delete is global and irreversible.",
+      "integrations": "`intercept.PersistenceTools`, System management APIs.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U022",
+      "upstream": "server/customtool.go`, `db/tools.go",
+      "behavior": "User-defined shell/command/script/HTTP tools.",
+      "invariants": "Four kinds: shell environment alias, direct argv command with placeholders, Python (configured interpreter, generated safe wrapper), HTTP with optional per-key/prompt caching and response redaction. Template substitution is schema-guided; all egress sees guard/sandbox policy.",
+      "integrations": "Tools UI, agent bindings, sandbox/proxy, encrypted custom config.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U023",
+      "upstream": "agent/session.go`, `agent/capture.go",
+      "behavior": "Norma session construction and full event capture.",
+      "invariants": "Nil tools become empty (prevents unconfined defaults); no background tools with required sandbox or without a shell; coalesces text/thinking deltas into activities; usage, results, tool IDs, cancellation reasons recorded.",
+      "integrations": "Activity/outbox UI, token ledger, side-question snapshot.",
+      "acedia": "crates/acedia-agent/src/runtime/mod.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::admission_requires_authorization_a_live_claim_and_the_role_binding",
+        "acedia_runtime::tests::step_runs_planner_and_worker_then_persists_their_traces",
+        "acedia_runtime::tests::activity::a_forged_claim_cannot_create_a_trace_or_quarantine_another_task",
+        "acedia_runtime::tests::activity::unqueueable_receipt_preserves_applied_effects_and_waiting_state",
+        "acedia_agent::runtime::tests::credentials_are_sealed_and_never_enter_traces_or_activity",
+        "acedia_agent::runtime::tests::evidence::reports::report_defaults_cannot_fabricate_version_or_proof_and_writes_never_spill",
+        "acedia_runtime::tests::finding_reports::malformed_report_calls_cannot_echo_untrusted_arguments_into_history_or_receipts",
+        "acedia_runtime::tests::desk::a_conversation_is_stored_with_the_task_and_survives_a_restart"
+      ],
+      "remaining": "the keyed runtime publishes tool receipts with their audits; invalid contexts get a refusal audit only. a failed publication can still leave effects. task usage is not a per-completion ledger. streamed text and thinking, provider call ids, cancellation reasons and complete session capture are missing"
+    },
+    {
+      "id": "U024",
+      "upstream": "agent/compaction.go`, `agent/coldgraph.go`, `db/digest.go",
+      "behavior": "Cold exploration graph compression into digest nodes.",
+      "invariants": "Hot nodes are live intents, ancestors and direct children; only settled facts/intents become cold. After R=6 rounds, connected/shared-parent groups K≥2 are summarized; minor at 20, major at 8 digests. Signature reuse avoids LLM calls; commit-time liveness recheck prevents folding revived nodes.",
+      "integrations": "Planner rounds, `expand_digest`, graph visualization.",
+      "acedia": "crates/acedia-agent/src/compaction.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U025",
+      "upstream": "agent/noa.go`, `agent/noa_budget.go",
+      "behavior": "Optional experimental Norma noa context compression.",
+      "invariants": "Mutually exclusive with built-in compaction; failure warns and falls back; preflight rejects protected context larger than model window.",
+      "integrations": "System Settings → `noa_compaction`, Norma `noaadapter`; archive under `data/noa`.",
+      "acedia": "crates/acedia-agent/src/compaction.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U026",
+      "upstream": "agent/toolrag.go",
+      "behavior": "Optional BM25 projection of already-bound tools.",
+      "invariants": "Runs only after binding; never adds tools. Always keeps harness/core/deferred tools; at catalog <20 or empty/error query returns full set; otherwise top K=12, k1=1.2, b=0.75.",
+      "integrations": "`ARTEX_TOOL_RAG`, `_TOPK`, per-goal/intent query.",
+      "acedia": "crates/acedia-agent/src/toolrag.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U027",
+      "upstream": "agent/data_envelope.go`, `agent/untrusted_boundary.go`, `agent/untrusted_prompt.go",
+      "behavior": "Tags untrusted content and guards prompt-injection across worker/planner/digest paths.",
+      "invariants": "Nonce-tagged boundary defaults on and can only be disabled explicitly; target output is data, cannot create goals/scope/approval; code-owned tails cannot be edited away.",
+      "integrations": "All tool output, MCP text, traffic, worker summaries, third-party scanner input.",
+      "acedia": "crates/acedia-agent/src/runtime/mod.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline",
+        "acedia_agent::prompts::tests::code_owned_tails_are_always_present"
+      ],
+      "remaining": "target-derived tool output is framed with a nonce boundary before the model reads it and the prompt tails are code-owned; the planner digest path and mcp text envelopes are not built"
+    },
+    {
+      "id": "U028",
+      "upstream": "agent/spill.go`, `agent/filetools.go`, `agent/filetools_identity*.go",
+      "behavior": "Bounded tool output and confined file tools.",
+      "invariants": "Read/Write/Edit/MultiEdit/LS/Glob/Grep preserve names/schema but open through `os.Root`; absolute escape, `..`, symlinks and hard-linked input restrictions; Grep does not invoke root ripgrep. Oversized output spills into server-owned unreadable-by-other-task area with explicit pointer.",
+      "integrations": "Work directory, executor uid/gid, Norma capture.",
+      "acedia": "crates/acedia-agent/src/runtime/exec.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::file_tools_stay_inside_the_task_workspace",
+        "acedia_agent::runtime::tests::large_outputs_are_bounded_and_spilled_with_a_pointer"
+      ],
+      "remaining": "read, write, edit, multiedit, ls, glob and grep are confined to the task workspace, refuse parent references, symlinks and hard links and spill oversized output; executor uid/gid dropping and identity checks are missing"
+    },
+    {
+      "id": "U029",
+      "upstream": "agent/sandbox_shell.go",
+      "behavior": "Optional five tmux-backed interactive PTY tools inside required workers.",
+      "invariants": "Default off; max 8 sessions, bounded rows/cols/lines/bytes; shell runs in task worker only, never panel fallback. `shell_send` is outside Bash-only argv/static compound scanning, a documented security limitation.",
+      "integrations": "`ARTEX_SANDBOX_INTERACTIVE_SHELL`, runner exec, tmux.",
+      "acedia": "crates/acedia-agent/src/runtime/mod.rs",
+      "state": "planned",
+      "verification": [
+        "acedia_agent::runtime::tests::unimplemented_and_unconfigured_tools_fail_explicitly"
+      ],
+      "remaining": "the five interactive shell tools exist only as explicit not-implemented errors"
+    },
+    {
+      "id": "U030",
+      "upstream": "agent/failloop.go`, `agent/antipoll.go`, `agent/gate_constant.go",
+      "behavior": "Detect deterministic failure, polling, gate-constant and sweep loops.",
+      "invariants": "Same tool+input+error three times stops unless later success; identical read-only response three times interleaved with sleep stops; gate detector requires ≥3 repeated same host/path/status observations; budget-wrapup refusal is excluded.",
+      "integrations": "Capture hooks, operator handoff, facts.",
+      "acedia": "crates/acedia-agent/src/runtime/graph.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::repeated_directions_without_a_finding_are_stagnation",
+        "acedia_agent::runtime::tests::hypotheses_absorb_verified_evidence_and_drive_sub_objectives"
+      ],
+      "remaining": "direction fingerprints flag three repeated no-yield attempts, duplicate open intents are refused and flat verbal evidence stalls a hypothesis; polling loops, gate-constant sweeps and operator handoff on loop detection are missing"
+    },
+    {
+      "id": "U031",
+      "upstream": "agent/budget.go`, `server/engine_budget.go",
+      "behavior": "Optional task→intent→planner token/turn budgets.",
+      "invariants": "Tokens=input+output exactly once per metered LLM call (cache buckets not added again); child limit=min(own, parent remaining). Reserve=max(5%, 20k tokens/2 turns); default worker estimate 50k/10 turns, planner 10k/2; forced settlement max 4 turns. Restores lifetime spend from `llm_usage`.",
+      "integrations": "`ARTEX_TASK_BUDGET_*`, `ARTEX_INTENT_BUDGET_*`; off/unlimited by default.",
+      "acedia": "crates/acedia-core/src/model.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
+        "acedia_runtime::tests::desk::a_new_task_carries_its_objective_targets_and_authorization",
+        "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
+        "acedia_agent::engine::tests::a_failed_wrap_up_call_still_settles_the_task",
+        "acedia_runtime::tests::desk::a_budget_is_bounded_and_changes_only_for_a_reviewed_task"
+      ],
+      "remaining": "a task created from the desktop or the cli gets a bounded default budget of 2,000,000 tokens and 4,000 turns. the operator cannot yet set the budget, and there is no wrap-up prompt or endgame settlement. the operator sets a bounded token and turn budget when a task is created or later. a task that reaches its reserve runs one closing round that may only record facts and close or leave open hypotheses, then settles. there is no endgame settlement, outcome or lessons step"
+    },
+    {
+      "id": "U032",
+      "upstream": "agent/taskclock.go`, `server/engine.go` (settlement/endgame)",
+      "behavior": "Wall-clock deadline, focused final planning and drain behavior.",
+      "invariants": "Seed budget=20% of task/worker budget or 180s when unbounded; below 25% only focused intents. Hard timeouts still use cancellation causes; no claim that token budgets replace wall clock.",
+      "integrations": "Task timeout, worker run seconds, graceful drain.",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::engine::tests::a_worker_run_stops_at_its_wall_clock_limit",
+        "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
+        "acedia_agent::engine::tests::a_failed_wrap_up_call_still_settles_the_task",
+        "acedia_runtime::tests::desk::a_budget_is_bounded_and_changes_only_for_a_reviewed_task",
+        "acedia_agent::engine::tests::a_task_whose_goals_are_met_settles_without_another_model_call",
+        "acedia_agent::engine::tests::met_goals_wait_for_running_work_and_for_an_operator_answer",
+        "acedia_ui::host::selection_tests::a_settled_task_shows_its_outcome_gets_a_goal_and_can_be_reopened",
+        "acedia_runtime::tests::desk::a_settled_task_can_be_given_a_goal_and_reopened",
+        "acedia_integrations::reports::tests::a_settled_task_reports_its_recorded_outcome"
+      ],
+      "remaining": "each worker run has a wall-clock limit and recorded facts survive it; focused final planning, task deadlines and graceful drain are missing. a task whose goals are all met settles with the phase done and its remaining directions cancelled. it waits for running work and for an operator answer. there is no outcome, lessons or report step at settlement, and a settled task cannot be reopened. an operator can add a goal to an existing task and reopen a settled one with an open goal and budget left. settlement records an outcome as a workspace event with goals, directions, findings, facts and spend. there is still no lesson, skill gap or structured outcome row, and no report section for the outcome"
+    },
+    {
+      "id": "U033",
+      "upstream": "agent/planner_progress.go`, `agent/planner_focus.go`, `db/planner_progress.go`, `db/planner_focus.go",
+      "behavior": "Planning wait contracts and historical continuation discovery.",
+      "invariants": "An unfinished goal with no ready/running work needs useful nonduplicate intent or a validated wait referencing existing prerequisites; normal prose is not progress. One immediate recovery, then bounded persisted retry/stalled/needs-attention states. Open goals and full-history candidates outrank recent-only views.",
+      "integrations": "`report_planning_wait`, `list_planning_continuations`.",
+      "acedia": "crates/acedia-agent/src/runtime/graph.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::engine::tests::planner_round_adds_intents_through_tools",
+        "acedia_agent::engine::tests::planner_is_idle_while_ready_work_exists"
+      ],
+      "remaining": "planning runs only when no ready or running work exists and list_planning_continuations reports unfinished goals; report_planning_wait and persisted retry, stalled and needs-attention states are missing"
+    },
+    {
+      "id": "U034",
+      "upstream": "agent/coverage.go`, `agent/coverage_ledger.go`, `db/coverage_ledger.go",
+      "behavior": "Records positive, negative, ruled-out and follow-up test outcomes with gaps.",
+      "invariants": "`no_issue_found` needs evidence; `ruled_out`/`not_applicable` need reason; missing metadata remains a visible gap, never a clean verdict. Route-exhaustion claims additionally require full discovery artifact.",
+      "integrations": "`record_coverage`, coverage report, task coverage flag.",
+      "acedia": "crates/acedia-core/src/model.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::goals_assets_coverage_and_scope_requests_keep_their_contracts"
+      ],
+      "remaining": "coverage entries keep tested, no_issue_found, ruled_out, not_applicable and follow_up distinct with reason and evidence rules; the coverage report, gaps surface and task coverage flag are missing"
+    },
+    {
+      "id": "U035",
+      "upstream": "db/coverage_frontier.go`, `agent/coverage_frontier.go",
+      "behavior": "Coverage-mode Active-SLAM frontier and waivers.",
+      "invariants": "Cells=(surface,risk_area,actor), max 2,000/task and 32 risk classes; materialized from in-scope assets×configured+goal classes. `untested` and `running` are open; goal proof/goal_met cannot close coverage mode with open cells unless operator waives with reason. Profiles `web_api`, `auth_access`, `recon_surface`.",
+      "integrations": "Task create/coverage UI, `record_coverage`, reports/MCP.",
+      "acedia": "crates/acedia-agent/src/coverage.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U036",
+      "upstream": "agent/discovery_gate.go`, `agent/fact_scope.go`, `agent/fact_input*.go",
+      "behavior": "Evidence gates for route exhaustion and facts.",
+      "invariants": "Exhaustion requires five checks: real wordlist ≥50 entries, nested paths, parameters, method matrix, static docs/JS review. Facts validate source/provenance and scope; `target_response` alone cannot prove goals.",
+      "integrations": "`record_coverage`, `record_fact`, discovery facts.",
+      "acedia": "crates/acedia-agent/src/runtime/write.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::fact_provenance_follows_recorded_tool_output"
+      ],
+      "remaining": "fact source, confidence and provenance are validated against recorded tool activity or operator statements and negative conclusions need an observation scope; the five route-exhaustion checks are missing"
+    },
+    {
+      "id": "U037",
+      "upstream": "agent/finding_fingerprint.go`, `agent/triage.go`, `db/finding_dedup_pool.go",
+      "behavior": "Deterministic and optional decision-model finding deduplication.",
+      "invariants": "SHA-256 over normalized vuln class + sorted assets/host + endpoint/params, ambiguous axes skip matching. Advisory `/v1/systemone` ranks max 10 candidates; threshold default .5; failures fail open; dismissed findings are ignored; IDs are disambiguated.",
+      "integrations": "Findings across related/shared-asset tasks, triage settings.",
+      "acedia": "crates/acedia-agent/src/duplicates.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U038",
+      "upstream": "agent/finding_workflow.go`, `server/finding_workflow.go`, `server/finding_traffic.go",
+      "behavior": "Tool schema/guidance for traffic binding and reporter lifecycle.",
+      "invariants": "Capture and auto-binding are separate switches, both off by default. Binding-off strips fields/tool and rejects late submissions. Reporter cannot execute/re-probe; reads stored evidence, binds, rereads `evidence_version`, then writes.",
+      "integrations": "Reporter trigger, evidence store, `update_finding_report`.",
+      "acedia": "crates/acedia-agent/src/runtime/bindings.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::worker_evidence_survives_restart_and_planner_checks_the_record",
+        "acedia_agent::runtime::tests::evidence::revoked_claim_and_invalid_duplicate_refs_do_not_publish_or_spill",
+        "acedia_agent::runtime::tests::evidence::foreign_findings_are_not_visible_or_mutable_via_evidence_handlers",
+        "acedia_agent::runtime::tests::evidence::reports::duplicate_append_keeps_freshness_and_conflicts_do_not_touch_the_report",
+        "acedia_agent::runtime::tests::evidence::reports::omitted_version_is_current_only_before_the_first_binding",
+        "acedia_agent::runtime::tests::evidence::reports::rejected_report_arguments_do_not_drop_invalid_claims_or_mutate_a_finding",
+        "acedia_agent::runtime::tests::evidence::reports::report_defaults_cannot_fabricate_version_or_proof_and_writes_never_spill",
+        "acedia_runtime::tests::finding_reports::worker_and_planner_replace_a_sealed_report_across_restarts_without_copying_private_text"
+      ],
+      "remaining": "the report schema distinguishes the two ids. report updates recheck stored evidence and refuse conflicting supplied versions. private report arguments are omitted from receipts, spill files and assistant tool history. separate default-off capture and auto-binding switches, late-call gating and the restricted reporter lifecycle are missing"
+    },
+    {
+      "id": "U039",
+      "upstream": "agent/finding_recorder.go`, `server/finding_traffic.go`, `db/findings.go",
+      "behavior": "Atomic standalone finding + exploration node + initial evidence registration.",
+      "invariants": "Entire binding fails atomically if any ref/body invalid; initial text still distinguishes standalone `finding_id` and graph `finding_node_id`. Third-party intel is not a confirmed finding; false-positive/duplicate/ignored cannot prove goals.",
+      "integrations": "`db.RecordFinding`, traffic snapshots, reporter trigger.",
+      "acedia": "crates/acedia-agent/src/runtime/write.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline",
+        "acedia_runtime::tests::worker_evidence_survives_restart_and_planner_checks_the_record",
+        "acedia_agent::runtime::tests::evidence::invalid_members_never_publish_a_partial_finding_or_append",
+        "acedia_agent::runtime::tests::evidence::a_quote_receipt_alone_never_settles_an_unlinked_or_superseded_goal",
+        "acedia_agent::runtime::tests::evidence::proof_requires_a_host_match_with_a_domain_label_boundary"
+      ],
+      "remaining": "the handler validates the full batch before publishing a finding, returns separate finding and graph ids and links assets. settlement checks task, graph edge, stored assessment, sealed proof and a current host match. workspace save, activity and filesystem publication are not one transaction. independent retention after task deletion, complete triage rules and the reporter trigger are missing"
+    },
+    {
+      "id": "U040",
+      "upstream": "agent/tools_creds.go`, `db/task_credentials.go",
+      "behavior": "Agent-declared and agent-created test account credentials.",
+      "invariants": "Passwords sealed and never sent to UI; empty declared password instructs agent to generate/register and save it. Domain scoped.",
+      "integrations": "Task creation and Credentials tab, authenticated tests.",
+      "acedia": "crates/acedia-agent/src/runtime/write.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::credentials_are_sealed_and_never_enter_traces_or_activity"
+      ],
+      "remaining": "credentials are sealed under a task-bound key, redacted from traces and listed by label only; agent-generated account registration flow and the credentials tab are missing"
+    },
+    {
+      "id": "U041",
+      "upstream": "agent/knowledge_tool.go`, `knowledge/knowledge.go`, `knowledge/data/*",
+      "behavior": "Offline ATT&CK/WSTG/CWE lookup.",
+      "invariants": "Exact ID wins; otherwise all query tokens must match, name/ID scores sort before ID; default 5/max20. Embedded entries: 706 ATT&CK, 133 WSTG, 956 CWE; no runtime fetch.",
+      "integrations": "`knowledge_lookup`, planner and workers.",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U042",
+      "upstream": "agent/task_brief.go`, `agent/intent_context.go",
+      "behavior": "Structured task/intent brief and rich context retrieval.",
+      "invariants": "Explicit node/intent IDs and task identity, related assets/facts/traces bounded by budgets; helps planner/worker avoid reading whole graph into prompt.",
+      "integrations": "`task_brief`, `get_intent_context`, side-question context.",
+      "acedia": "crates/acedia-agent/src/runtime/graph.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::engine::tests::worker_tool_calls_execute_through_the_runtime"
+      ],
+      "remaining": "task_brief and get_intent_context give each worker a bounded starting context; related-task facts, traces and budgeted asset lists are partial"
+    },
+    {
+      "id": "U043",
+      "upstream": "agent/capability.go`, `agent/hypothesis.go`, `agent/egress_denials.go",
+      "behavior": "Records capabilities, hypotheses and observed network denials as graph facts.",
+      "invariants": "Structured facts have source/confidence and lineage, not silently promoted to scope or findings. Denials provide separate network-policy signal rather than connectivity guesses.",
+      "integrations": "Exploration blackboard, planner facts and coverage.",
+      "acedia": "crates/acedia-core/src/hypothesis.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::hypothesis::tests::verified_evidence_carries_full_weight_and_verbal_evidence_is_damped",
+        "acedia_core::hypothesis::tests::two_flat_verbal_edits_stall_a_branch_and_verified_evidence_clears_it",
+        "acedia_core::hypothesis::tests::and_gates_need_every_child_and_or_gates_the_best_one",
+        "acedia_core::hypothesis::tests::a_blocked_leaf_splits_into_three_tool_bound_children",
+        "acedia_core::hypothesis::tests::routing_follows_fixed_precedence",
+        "acedia_agent::runtime::tests::hypotheses_absorb_verified_evidence_and_drive_sub_objectives"
+      ],
+      "remaining": "hypotheses form a typed tree with damped log-odds evidence, near-duplicate detection, and/or sub-objectives with bottom-up solvability, on-demand three-way splits and four-way routing, and capabilities are structured facts. the routing was compared with the reference reasoning project: a nearly spent budget abstains only below a firm belief, two or more strong beliefs without verified evidence are verified first, and belief split almost evenly asks a human. not ported from the reference: stale-evidence, barrier-hit, context-pollution and bad-basin triggers, the struggle score, barrier rules, portfolio selection and a human-question ticket workflow. observed network denials are not yet recorded as facts"
+    },
+    {
+      "id": "U044",
+      "upstream": "agent/bbot_ingest*.go`, `agent/scan_ingest*.go",
+      "behavior": "Bounded ingestion of BBOT JSONL and Nmap/Nuclei/httpx/ffuf output into facts/assets.",
+      "invariants": "File confined to run directory; no symlink, `..`, nonregular or hardlink; line 64 KiB, file 256 MiB and 50k records limits; dedup facts. `scope_distance==0` supports assets only through `insert_assets`; all else stays `third_party_intel`. Nuclei match is never auto-finding.",
+      "integrations": "`ingest_bbot`, `ingest_scan_output`; formats `nmap-xml`, `nuclei-jsonl`, `httpx-jsonl`, `ffuf-json`.",
+      "acedia": "crates/acedia-agent/src/runtime/ingest.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::scanner_output_becomes_scoped_assets_and_intelligence",
+        "acedia_agent::runtime::tests::nuclei::nuclei_scan_passes_only_explicitly_allowed_targets_to_the_scanner"
+      ],
+      "remaining": "nmap-xml, nuclei-jsonl, httpx-jsonl, ffuf-json and bbot output ingest as third-party intelligence with line, file and record limits; bbot scope_distance handling and fact dedup across runs are partial. a scanner match that yields no asset now passes the same scope gate as an observed asset: a match on a host outside the task is counted but kept out of the fact"
+    },
+    {
+      "id": "U045",
+      "upstream": "db/schema.sql",
+      "behavior": "Defines asset, exploration, task, provider, tool, approval, notification, side-question and coverage records.",
+      "invariants": "Task/global asset and per-task exploration graphs are linked through anchors and task-asset links; finding rows persist across task deletion by default.",
+      "integrations": "`db/assets.go`, `db/exploration.go`, `db/tasks.go`.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::store::tests::tool_events_are_durable_and_filter_by_intent",
+        "acedia_core::store::tests::protected_workspace_imports_legacy_json_and_refuses_wrong_key_or_downgrade",
+        "acedia_core::store::tests::failed_workspace_publication_preserves_the_previous_sealed_revision",
+        "acedia_runtime::tests::protected_home_never_creates_a_replacement_key",
+        "acedia_core::store::activity::tests::audited_workspace_saves_compare_revisions_and_reject_silent_writes",
+        "acedia_runtime::tests::activity::stale_runtime_cannot_overwrite_pause_or_request_another_completion",
+        "acedia_runtime::tests::approvals::the_sealed_request_and_terminal_history_cannot_be_rewritten_by_a_save",
+        "acedia_runtime::tests::approvals::failed_desktop_edits_do_not_publish_any_part_of_a_draft_or_intent",
+        "acedia_ui::runtime_tests::desktop_save_cannot_resurrect_a_paused_task_or_erase_new_decisions",
+        "acedia_ui::runtime_tests::narrow_desktop_edits_keep_newer_work_and_reject_a_switched_task",
+        "acedia_core::store::tests::publication_requires_a_current_authenticated_revision_and_excludes_another_writer",
+        "acedia_runtime::tests::controls::an_empty_home_accepts_one_unauthorized_draft_without_a_model_or_scope",
+        "acedia_runtime::tests::controls::changed_identity_owner_or_configuration_invalidates_the_original_review",
+        "acedia_runtime::tests::controls::the_first_draft_cannot_inherit_an_unseen_company_or_choose_between_owners",
+        "acedia_ui::host::selection_tests::a_new_task_changes_selection_before_the_rest_of_the_batch_runs",
+        "acedia_ui::host::selection_tests::an_intent_form_does_not_follow_the_selection_or_survive_switching_back",
+        "acedia_ui::host::selection_tests::a_new_task_keeps_the_company_and_targets_that_were_typed"
+      ],
+      "remaining": "runtime saves compare revisions and protect stored approvals. draft and intent edits recheck the rendered task and owner. a writer reservation protects local report publication. the graph remains one document, without upstream relational tables, task-deletion retention or an execution lease across processes"
+    },
+    {
+      "id": "U046",
+      "upstream": "db/assets.go`, `db/companies.go`, `db/company_scope.go`, `db/task_assets.go",
+      "behavior": "Global normalized asset graph, automatic company attribution and task linking.",
+      "invariants": "Upsert side effects maintain root/domain/IP/service/endpoint relations and task provenance. Company scope mutation and asset write share a transaction. Only operator-approved domain/IP/CIDR company grants become egress; ICP/keyword grant no network access.",
+      "integrations": "`insert_assets`, ScopeSentry, enrichment, task scope and dashboards.",
+      "acedia": "crates/acedia-core/src/model.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::model::tests::graph_dedupes_assets_and_rejects_cross_company_anchors",
+        "acedia_ui::graph::tests::coverage_ignores_empty_and_foreign_scopes",
+        "acedia_ui::graph::tests::coverage_positions_follow_labels_not_random_ids",
+        "acedia_ui::graph::tests::coverage_keeps_labels_apart_when_the_canvas_needs_to_scroll",
+        "acedia_ui::tests::coverage_and_assets_handle_empty_scopes_and_hide_url_credentials",
+        "acedia_runtime::tests::approvals::company_reviews_do_not_modify_the_authorizations_of_existing_tasks",
+        "acedia_runtime::tests::desk::a_deny_rule_can_be_added_and_a_rule_removed_for_a_running_task",
+        "acedia_runtime::tests::desk::an_operator_allow_rule_extends_one_task_only",
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set"
+      ],
+      "remaining": "the graph tests cover deduplication, cross-company anchor rejection and the display of existing assets. a reviewed company host and decision commit together without editing existing tasks. no combined asset write, automatic attribution, complete parent relations or task provenance. an operator adds an allow or a deny rule and removes an exact rule for one task from the desktop or the cli. a running task proxy receives the change at once. removing a deny rule waits for a second click because it can widen the task"
+    },
+    {
+      "id": "U047",
+      "upstream": "db/asset_dsl.go",
+      "behavior": "Asset search DSL compiler.",
+      "invariants": "`AND` binds tighter than `OR`, parentheses, comparisons, bare text and max expression/token limits; only known fields become SQL identifiers, values parameterized. `type` is separate.",
+      "integrations": "Assets and task-assets pages, `list_assets`.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U048",
+      "upstream": "db/asset_intercept*.go",
+      "behavior": "Global/task allow/block rule storage, canonicalization and matching.",
+      "invariants": "Kinds: exact/suffix/fuzzy domain, exact/fuzzy IP, exact/fuzzy URL, CIDR. Deny applies before allow and resolved addresses; rule precedence by specificity then priority/ID; invalid CIDR/IP/domain rejected.",
+      "integrations": "Asset Interception UI, target gate, `insert_assets`, sandbox deny rules.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U049",
+      "upstream": "db/exploration.go`, `db/exploration_sources.go",
+      "behavior": "Per-task graph nodes/edges/activity, inherited graph and intent lifecycle.",
+      "invariants": "Intent claim TTL=90s, heartbeat=15s, random unclaim fence; CAS conflicts vs lost-claim errors differ. NUL/invalid UTF-8 sanitized before PostgreSQL; cancellation cleans only descendants with no outside supporter.",
+      "integrations": "Planner/worker, related-task blackboard, SSE.",
+      "acedia": "crates/acedia-core/src/model.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::model::tests::claim_fencing_and_expiry",
+        "acedia_agent::runtime::tests::evidence::revoked_claim_and_invalid_duplicate_refs_do_not_publish_or_spill",
+        "acedia_agent::runtime::tests::activity_failure_does_not_release_a_replaced_or_revoked_claim",
+        "acedia_agent::runtime::tests::worker_trace_queries_reject_other_tasks_even_in_the_same_company",
+        "acedia_runtime::tests::activity::a_forged_claim_cannot_create_a_trace_or_quarantine_another_task",
+        "acedia_agent::runtime::tests::evidence::reports::report_requires_one_matching_node_and_finding_of_the_live_owner",
+        "acedia_agent::runtime::tests::evidence::reports::revoked_report_claim_or_exhausted_version_cannot_publish_after_admission"
+      ],
+      "remaining": "a worker needs a live matching intent, task, assignee and fence. evidence writers recheck under lock. receipt failure preserves waiting or reassigned claims; trace queries reject other tasks. related-task inheritance, upstream lease timing, heartbeats, random unclaim fences and descendant cancellation are missing"
+    },
+    {
+      "id": "U050",
+      "upstream": "db/activity_outbox.go`, `server/broadcast.go",
+      "behavior": "Durable, gap-aware per-session activity history and live streaming.",
+      "invariants": "Outbox merges a snapshot cursor with new SSE frames, deduplicates by `(session,seq)`; supports lazy reverse pages rather than unbounded replay.",
+      "integrations": "Sessions/Broadcast tabs, approval focus, Todo popover.",
+      "acedia": "crates/acedia-core/src/store/activity.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::store::tests::tool_events_are_durable_and_filter_by_intent",
+        "acedia_runtime::tests::step_runs_planner_and_worker_then_persists_their_traces",
+        "acedia_runtime::tests::worker_evidence_survives_restart_and_planner_checks_the_record",
+        "acedia_core::store::activity::tests::independent_writers_serialize_counters_and_audit_chain",
+        "acedia_core::store::activity::tests::ignored_or_aborted_publication_defers_both_halves_and_replays_once",
+        "acedia_core::store::activity::tests::failed_dequeue_rolls_back_recovery_and_wrong_key_never_consumes_attempts",
+        "acedia_core::store::activity::tests::bad_and_stuck_receipts_do_not_block_later_rows_or_other_tasks",
+        "acedia_core::store::activity::tests::concurrent_recovery_publishes_once_and_new_holds_invalidate_old_acknowledgements",
+        "acedia_core::store::activity::tests::page_and_catch_up_use_exclusive_task_cursors_and_lazy_details",
+        "acedia_agent::memory::tests::retention_is_per_task_and_worker_and_keeps_late_sequences",
+        "acedia_agent::runtime::tests::isolated_concurrent_calls_reserve_distinct_worker_sequences",
+        "acedia_runtime::tests::activity::startup_decodes_only_the_retained_window_and_refuses_broken_recent_rows",
+        "acedia_runtime::tests::activity::double_failure_retains_the_durable_hold_even_if_the_snapshot_rolled_back",
+        "acedia_runtime::tests::activity::worker_failure_stops_the_batch_and_restart_replays_only_the_receipt",
+        "activity::offline_activity_pages_never_need_keys_providers_or_tool_detail",
+        "acedia_ui::runtime_tests::desktop_pages_local_receipts_only_for_the_visible_task",
+        "acedia_runtime::tests::finding_reports::direct_report_commit_precedes_its_receipt_and_rejects_a_stale_second_writer",
+        "acedia_runtime::tests::finding_reports::failed_report_audit_rolls_back_both_copies_and_stops_the_batch",
+        "acedia_runtime::tests::finding_reports::report_receipt_recovery_does_not_repeat_the_committed_write"
+      ],
+      "remaining": "local tool receipts have per-task worker sequences, lazy reverse pages and forward catch-up by publication cursor. a sealed outbox preserves failed receipts for recovery with their audits. no complete session history, main-agent segments, sse snapshot merge, slow-subscriber recovery or quarantine repair exists. publishing a receipt does not commit the action or its workspace"
+    },
+    {
+      "id": "U051",
+      "upstream": "db/findings.go",
+      "behavior": "Standalone finding persistence, triage/report states, filtering/statistics and export data.",
+      "invariants": "Triage states nine; report states `none/submitted/accepted/rejected/duplicate`; verification separate from triage. Dismissed findings excluded from total/proof. Sorted filtering uses whitelist.",
+      "integrations": "Findings pages, reports, notifications, lessons.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::worker_evidence_survives_restart_and_planner_checks_the_record",
+        "acedia_agent::runtime::tests::evidence::foreign_findings_are_not_visible_or_mutable_via_evidence_handlers",
+        "acedia_ui::tests::findings_counts_and_stored_assessments_follow_the_selected_task",
+        "acedia_integrations::reports::tests::exports_distinguish_declared_level_from_stored_assessment",
+        "acedia_agent::runtime::tests::evidence::reports::report_replaces_markdown_without_changing_triage_or_the_initial_evidence",
+        "acedia_core::evidence::tests::legacy_findings_have_no_report_and_never_promote_the_original_quotes_to_report_claims",
+        "acedia_core::store::tests::report_format_is_authenticated_and_v1_readers_cannot_discard_report_fields",
+        "acedia_runtime::tests::finding_reports::competing_report_writers_publish_exactly_one_revision_and_one_success",
+        "acedia_runtime::tests::finding_reports::direct_report_commit_precedes_its_receipt_and_rejects_a_stale_second_writer",
+        "acedia_runtime::tests::finding_reports::failed_report_audit_rolls_back_both_copies_and_stops_the_batch",
+        "acedia_runtime::tests::finding_reports::worker_and_planner_replace_a_sealed_report_across_restarts_without_copying_private_text",
+        "acedia_ui::host::selection_tests::finding_ids_distinguish_identical_titles_and_desktop_save_preserves_the_hidden_fields"
+      ],
+      "remaining": "the sealed workspace saves report markdown, evidence version, claims and assessment together. report replacement does not change triage. rune shows standalone ids, triage, assessment and freshness separately. independent storage after task deletion, nine triage and five report workflow states, complete exclusion counts, whitelisted sorting and filtering are missing"
+    },
+    {
+      "id": "U052",
+      "upstream": "db/findings.go`, `db/finding_verification.go`, `report/quality.go",
+      "behavior": "Proof-level, verification status and rationale/counterevidence semantics.",
+      "invariants": "PoE 0–4; L3 minimum for verified. `missing row`, `lookup failed`, and “row exists but unverified” remain distinct. Evidence/report versions differing means stale report.",
+      "integrations": "Findings export, task report, report writer validation.",
+      "acedia": "crates/acedia-core/src/evidence.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline",
+        "acedia_core::evidence::tests::normalized_unicode_quotes_are_case_sensitive_and_keep_disposition",
+        "acedia_core::evidence::tests::quote_matching_rejects_lossy_text_unknown_encodings_and_stale_bytes",
+        "acedia_agent::runtime::tests::evidence::role_aware_proof_can_arrive_later_and_quotes_can_span_distinct_records",
+        "acedia_agent::runtime::tests::evidence::missing_level_short_quotes_and_unreadable_bodies_remain_distinct",
+        "acedia_agent::runtime::tests::evidence::malformed_claims_and_rewritten_provenance_cannot_verify",
+        "acedia_agent::runtime::tests::evidence::reports::append_rechecks_only_report_claims_and_cannot_reclassify_triage",
+        "acedia_agent::runtime::tests::evidence::reports::omitted_version_is_current_only_before_the_first_binding",
+        "acedia_agent::runtime::tests::evidence::reports::report_replaces_markdown_without_changing_triage_or_the_initial_evidence",
+        "acedia_agent::runtime::tests::evidence::reports::unreadable_records_keep_report_but_cannot_retain_a_verified_assessment",
+        "acedia_core::evidence::tests::legacy_findings_have_no_report_and_never_promote_the_original_quotes_to_report_claims",
+        "acedia_integrations::reports::tests::task_detail_warns_once_before_stale_text_and_not_for_absent_or_current_reports",
+        "acedia_ui::tests::report_freshness_is_task_local_and_never_renders_the_body_or_claims"
+      ],
+      "remaining": "poe defaults to 0. verification needs 3 or 4 and substantial case-sensitive, whitespace-normalized quotes in proof or verification responses. rewritten proof is blocked. unreadable or oversized bodies are not assessed. a nonempty report with a mismatched or omitted nonzero evidence version is stale, independently of verification. initial triage can still follow assessment before any report. counterevidence, separate lookup states and class-specific proof are missing"
+    },
+    {
+      "id": "U053",
+      "upstream": "db/finding_traffic.go`, `db/finding_traffic_archive.go`, `db/finding_assets.go",
+      "behavior": "Ordered many-to-many finding↔asset and finding↔traffic evidence links.",
+      "invariants": "Evidence roles baseline/proof/verification/supporting; ordered notes and versioned optimistic conflict checks; same binding append is idempotent and does not overwrite note; inherited evidence read-only.",
+      "integrations": "Finding detail, exports, `prove_goal`.",
+      "acedia": "crates/acedia-agent/src/runtime/bindings.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::evidence_binds_once_and_rejects_incomplete_or_foreign_records",
+        "acedia_agent::runtime::tests::evidence::ordered_batch_keeps_the_first_note_and_bumps_once_across_restart",
+        "acedia_agent::runtime::tests::evidence::goal_settlement_rechecks_current_capture_and_sealed_proof",
+        "acedia_agent::runtime::tests::evidence::invalid_members_never_publish_a_partial_finding_or_append",
+        "acedia_agent::runtime::tests::evidence::reports::append_rechecks_only_report_claims_and_cannot_reclassify_triage",
+        "acedia_agent::runtime::tests::evidence::reports::duplicate_append_keeps_freshness_and_conflicts_do_not_touch_the_report",
+        "acedia_agent::runtime::tests::evidence::reports::revoked_report_claim_or_exhausted_version_cannot_publish_after_admission",
+        "acedia_agent::runtime::tests::evidence::reports::standalone_report_reads_and_appends_refuse_a_mismatched_finding_key",
+        "acedia_runtime::tests::finding_reports::competing_report_writers_publish_exactly_one_revision_and_one_success"
+      ],
+      "remaining": "duplicate appends retain the first role, note and version. changed batches increment once, recheck report claims and leave an earlier report stale. the shared runtime rejects stale workspace saves but direct appends do not commit a snapshot. inherited read-only evidence, archive restoration and independent link editing are missing"
+    },
+    {
+      "id": "U054",
+      "upstream": "evidence/store.go",
+      "behavior": "Immutable content-addressed request/response evidence store independent of disposable traffic.",
+      "invariants": "Snapshot hash binds exact bytes+metadata and pre-provenance URL; fsync file and parent before visibility; existing files reverify; orphan GC after 24h grace; one coordination lock for consistent global operations.",
+      "integrations": "`traffic.ReadEvidence`, finding records/export/GC, task archives.",
+      "acedia": "crates/acedia-core/src/evidence/storage.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::evidence::tests::encrypted_evidence_round_trip_keeps_plaintext_off_disk",
+        "acedia_agent::runtime::tests::evidence_binds_once_and_rejects_incomplete_or_foreign_records",
+        "acedia_core::evidence::storage::tests::aliases_have_independent_ids_and_times_without_rewriting_the_blob",
+        "acedia_core::evidence::storage::tests::snapshot_binds_request_metadata_and_bytes_before_provenance",
+        "acedia_core::evidence::storage::tests::legacy_index_is_validated_and_upgraded_without_changing_original_bytes",
+        "acedia_core::evidence::storage::tests::corrupt_reuse_or_a_bad_batch_does_not_replace_or_publish_records",
+        "acedia_core::evidence::storage::tests::wrong_key_invalid_index_and_missing_index_are_not_empty_stores",
+        "acedia_core::evidence::storage::tests::storage_refuses_links_oversize_and_noncanonical_names",
+        "acedia_core::evidence::storage::tests::batch_limits_include_aliases_and_headers_before_returning_any_records",
+        "acedia_core::evidence::storage::tests::concurrent_independent_stores_preserve_every_index_entry",
+        "acedia_core::evidence::storage::tests::cleanup_validates_every_blob_before_removing_expired_files",
+        "acedia_core::evidence::storage::tests::cleanup_respects_full_day_grace_and_never_touches_indexed_or_unrelated_files",
+        "evidence::offline_check_uses_only_existing_keys_and_sealed_storage"
+      ],
+      "remaining": "sealed snapshots and an authenticated alias index use a store lock, file sync, no-clobber blob publication, atomic index replacement and directory sync on unix. reuse rechecks bytes. collection validates first and only reaps unindexed blobs and recognized staging files after 24 hours. no reference scan across workspaces and archives, index rollback protection, crash-injection testing or byte-for-byte upstream format parity"
+    },
+    {
+      "id": "U055",
+      "upstream": "evidence/exportverify/verify.go`, `cmd/artex-evidence-verify/main.go",
+      "behavior": "Offline `md-zip` verification with independent SHA-256 pin.",
+      "invariants": "No extraction/network/DB; checks ZIP integrity, manifest identity and bodies, unknown fields prevent recomputation warning. Does not establish finding truth/authenticity or completeness. Exit 0 pass/no bindings, 3 if bindings required but absent.",
+      "integrations": "Downloaded findings ZIP.",
+      "acedia": "crates/acedia-evidence-verify/src/lib.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_evidence_verify::archive::tests::archive_reads_are_bound_to_the_initial_sha256_pass",
+        "evidence::verify_archive_bypasses_rune_database_keys_and_providers",
+        "export_command::explicit_boolean_and_numeric_flags_honor_the_pinned_outcomes",
+        "export_command::non_regular_archive_and_input_links_are_refused_without_opening_them",
+        "export_command::standalone_verification_is_read_only_and_returns_machine_results",
+        "export_command::text_distinguishes_unpinned_mismatch_refusal_and_no_bindings",
+        "export_command::unknown_snapshot_field_warns_in_text_and_json",
+        "export_command::usage_errors_stay_on_stderr_before_opening_any_input",
+        "export_verify::ambiguous_missing_null_or_mistyped_manifest_fields_fail_closed",
+        "export_verify::duplicate_keys_and_depth_limits_apply_inside_extensions_without_recursion",
+        "export_verify::identity_matches_order_escaping_zero_time_and_normalized_text",
+        "export_verify::independent_deflated_binary_and_empty_binding_fixtures",
+        "export_verify::limits_distinguish_early_refusal_from_a_binding_failure",
+        "export_verify::manifest_recognition_skips_only_recomputation_for_future_snapshots",
+        "export_verify::paths_groups_missing_files_and_duplicates_do_not_merge_bindings",
+        "export_verify::pin_and_binding_integrity_are_independent",
+        "export_verify::preflight_rejects_bad_directories_before_opening_members",
+        "export_verify::raw_and_rendered_attachments_checked_separately_across_blocks",
+        "export_verify::unsafe_names_special_files_and_unbounded_diagnostics_are_rejected",
+        "export_verify::zip_crc_stream_completion_lengths_and_local_headers_are_enforced"
+      ],
+      "remaining": ""
+    },
+    {
+      "id": "U056",
+      "upstream": "db/finding_retests.go`, `server/finding_retests.go`, `agent/retester.go",
+      "behavior": "Independent retest sessions, history and verdicts.",
+      "invariants": "One active run per finding; statuses pending/running/completed/failed/stopped; verdicts reproduced/fixed/inconclusive only on completed runs. Original evidence and reports retained. Supplied notes are operator input.",
+      "integrations": "Findings/Retests UI and outbound MCP retest action.",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "state": "in_progress",
+      "verification": [],
+      "remaining": "get_finding_retest_context reads stored metadata and history only. no independent retest session, lifecycle, concurrency guard or verdict writer"
+    },
+    {
+      "id": "U057",
+      "upstream": "report/report.go`, `report/findings.go",
+      "behavior": "Task and per-finding Markdown reports and CSV/JSON exports.",
+      "invariants": "Severity order, excluded triage labels, quality assertions and stale report notice share one renderer; full finding report uncapped, task inline report capped at 8 KiB with explicit note/fence repair.",
+      "integrations": "Task Report tab, findings export, optional evidence ZIP.",
+      "acedia": "crates/acedia-integrations/src/reports.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_integrations::reports::tests::report_keeps_the_current_task_and_workflow",
+        "acedia_integrations::reports::tests::exports_distinguish_declared_level_from_stored_assessment",
+        "acedia_integrations::reports::tests::inconsistent_task_keys_are_not_report_identities",
+        "acedia_integrations::reports::tests::spreadsheet_cells_quote_formula_prefixes_and_keep_one_row_per_finding",
+        "acedia_integrations::reports::tests::task_markdown_orders_known_severities_and_counts_only_its_own_exclusions",
+        "acedia_runtime::tests::reports::a_runtime_opened_through_a_link_cannot_publish_through_it",
+        "acedia_runtime::tests::reports::a_substituted_or_shared_home_is_not_a_report_destination",
+        "acedia_runtime::tests::reports::links_nonregular_destinations_and_shared_directories_refuse_publication",
+        "acedia_runtime::tests::reports::reports_replace_privately_and_never_follow_task_or_temporary_links",
+        "acedia_runtime::tests::reports::unsaved_stale_and_corrupt_snapshots_preserve_the_last_report",
+        "acedia_ui::host::selection_tests::a_competing_save_prevents_a_stale_report",
+        "acedia_ui::host::selection_tests::export_click_does_not_write_either_task_after_a_switch",
+        "acedia_ui::host::selection_tests::export_uses_newer_saved_activity_and_never_uses_the_desktop_copy",
+        "acedia_ui::host::selection_tests::missing_runtime_never_exports_a_fixture_document",
+        "report::task_report_publishes_only_the_selected_saved_task_without_printing_private_text",
+        "acedia_integrations::reports::tests::inline_detail_cuts_on_character_boundaries_and_repairs_only_open_fences",
+        "acedia_integrations::reports::tests::only_a_matching_bare_fence_closes_an_inline_block",
+        "acedia_integrations::reports::tests::single_finding_retains_full_body_and_shared_quality_without_other_records_or_report_claims",
+        "acedia_integrations::reports::tests::task_detail_warns_once_before_stale_text_and_not_for_absent_or_current_reports",
+        "acedia_runtime::tests::finding_reports::full_export_checks_even_invisible_claim_changes_and_rejects_a_corrupt_save",
+        "acedia_runtime::tests::finding_reports::full_export_refuses_an_unsaved_tail_change_or_a_stale_request_without_replacing_the_file",
+        "acedia_ui::host::selection_tests::a_queued_finding_export_cannot_follow_a_switch_or_a_replacement_with_the_same_version",
+        "acedia_ui::host::selection_tests::finding_click_exports_one_full_record_and_keeps_body_and_claims_out_of_desktop_state",
+        "acedia_ui::host::selection_tests::finding_ids_distinguish_identical_titles_and_desktop_save_preserves_the_hidden_fields",
+        "acedia_ui::tests::report_freshness_is_task_local_and_never_renders_the_body_or_claims",
+        "report::full_report_uses_the_standalone_id_and_never_prints_the_body_or_another_tasks_notes"
+      ],
+      "remaining": "task and single-finding markdown share status and freshness warnings. task reports sort by severity, count excluded false positives and clip each detail at 8 kib with fence repair. the full export checks the exact saved row. both publish plaintext on unix. csv guards formula prefixes. local csv and json retain dismissed rows. missing: duplicate and ignored dispositions, upstream columns, creation-time tie breaks, batch selection, complete quality states and evidence bundles. exports do not reverify proof or sanitize free text"
+    },
+    {
+      "id": "U058",
+      "upstream": "traffic/traffic.go`, `traffic/capture.go",
+      "behavior": "Recording HTTP(S) MITM proxy, SQLite exchange index and tool interface.",
+      "invariants": "SQLite under data traffic `_index`, bodies inline below preview or content-addressed blobs with refcounts; body access is audited; tracks request/rewrite/stream metadata; `SetSensitiveDataMask` redacts selected headers. Capture token protects audit access, not SPA UI which reads through admin API.",
+      "integrations": "`go-mitmproxy`, agent proxy env, Traffic page/API and traffic tools.",
+      "acedia": "crates/acedia-net/src/proxy.rs",
+      "state": "in_progress",
+      "verification": [
+        "local_lab::https_is_intercepted_recorded_and_governed_by_the_task_token",
+        "acedia_runtime::tests::capture_serves_only_started_authorized_tasks",
+        "proxy::tests::an_unauthenticated_connect_is_refused_and_recorded",
+        "supervisor::tests::a_supervised_proxy_binds_both_listeners_and_stops",
+        "traffic::tests::exchanges_are_listed_in_arrival_order_within_one_second",
+        "acedia_net::traffic::tests::summaries_limit_after_task_filter_and_do_not_copy_private_text",
+        "acedia_ui::host::selection_tests::a_stale_desktop_cannot_restore_capture_summaries_with_refresh"
+      ],
+      "remaining": "the recording proxy intercepts http and https per task with sealed sensitive headers, records every refusal without an upstream request and runs on its own thread; the sqlite exchange index with blob refcounts and body-access audit, stream and rewrite metadata and sensitive rewrite masking are missing. rune reads at most 200 recent exchange summaries for one task, without urls, headers or bodies. refresh uses the local in-memory book, not a live subscription"
+    },
+    {
+      "id": "U059",
+      "upstream": "traffic/ca.go`, `traffic/cakey_*.go",
+      "behavior": "Persistent local MITM root CA and leaf certificate cache.",
+      "invariants": "RSA-2048 CA valid 3 years; secure `os.Root`+exclusive create/no-follow; existing key never overwritten and orphan cert without key refused; leaf cache max100. PEM key0600, cert0644.",
+      "integrations": "Worker/browser trust bundles, replay, capture chain.",
+      "acedia": "crates/acedia-net/src/ca.rs",
+      "state": "in_progress",
+      "verification": [
+        "ca::tests::concurrent_processes_share_one_created_root",
+        "ca::tests::mismatched_or_incomplete_roots_are_refused",
+        "ca::tests::persisted_root_is_byte_identical_on_reload",
+        "ca::tests::root_and_leaf_have_distinct_material",
+        "local_lab::https_is_intercepted_recorded_and_governed_by_the_task_token"
+      ],
+      "remaining": "a persistent ed25519 root issues bounded leaf certificates, reloads byte for byte and is created safely by concurrent processes; worker trust bundles for external tools and the operator certificate export view are missing"
+    },
+    {
+      "id": "U060",
+      "upstream": "traffic/encoding.go`, `traffic/evidence.go",
+      "behavior": "Complete body/legacy evidence reads and normalization.",
+      "invariants": "Inline or hash blob plus legacy request.http/response.http fallback; validates paths; synchronized read prevents delete/read race; optional latest response status/length/SHA-256 for gate detection.",
+      "integrations": "Evidence snapshots, diff_identity, rewrite provenance.",
+      "acedia": "crates/acedia-agent/src/runtime/bindings.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::evidence_binds_once_and_rejects_incomplete_or_foreign_records",
+        "acedia_core::evidence::tests::compressed_response_requires_one_complete_supported_layer",
+        "acedia_agent::runtime::tests::evidence::invalid_members_never_publish_a_partial_finding_or_append"
+      ],
+      "remaining": "binding requires task-owned complete length-matched bodies and both original header sets. quote assessment accepts identity, gzip and raw or wrapped deflate within 4 mib, rejecting truncated and stacked encodings. legacy request.http and response.http fallback, synchronized deletion and the latest response gate summary are missing"
+    },
+    {
+      "id": "U061",
+      "upstream": "evidence/store.go` (plus `db/finding_traffic*.go`)",
+      "behavior": "Evidence staged exports and archive imports independent of hot traffic retention.",
+      "invariants": "`finding_traffic_bindings` points to snapshots, not required hot exchange; all bodies private before response begins; import commits refs before reclaiming only unreferenced hot bodies.",
+      "integrations": "`traffic/archive.go`, task restore, retention.",
+      "acedia": "crates/acedia-agent/src/runtime/bindings.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::evidence::goal_settlement_rechecks_current_capture_and_sealed_proof"
+      ],
+      "remaining": "a saved evidence view can be checked without the disposable capture. goal settlement additionally requires a current matching record. staged export, archive import and reference-aware hot body reclamation are missing"
+    },
+    {
+      "id": "U062",
+      "upstream": "traffic/archive.go",
+      "behavior": "Portable traffic archive v1/v2 with exact-host export/import.",
+      "invariants": "Holds writer lock for consistent rows+blobs; deterministic `(ts,id)` exchanges, sorted distinct rewrite IDs and blobs; v2 records rewrite provenance without fabricating original rule snapshot; existing hot rows win.",
+      "integrations": "Task archive package/restore.",
+      "acedia": "crates/acedia-net/src/traffic.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U063",
+      "upstream": "traffic/replay.go",
+      "behavior": "Operator-edited HTTP request replay through recording proxy.",
+      "invariants": "Input 8 MiB, 200 headers, output 2 MiB; no redirects; drops hop-by-hop/framing headers; exact URL Host preserved and header canonicalization; new target still gate-checked. Single-use nonce bypasses rewrite only when explicitly requested.",
+      "integrations": "Traffic replay panel and proxy.",
+      "acedia": "crates/acedia-net/src/traffic.rs",
+      "state": "in_progress",
+      "verification": [
+        "local_lab::complete_http_recording_round_trip"
+      ],
+      "remaining": "replay is gated by an operator decision and a refusal opens no connection; operator-edited requests, header canonicalization and hop-by-hop filtering are partial"
+    },
+    {
+      "id": "U064",
+      "upstream": "traffic/rewrite/*`, `traffic/rewrite_flow.go`, `db/traffic_rewrite.go",
+      "behavior": "Enabled declarative request/response rewrite rules and provenance.",
+      "invariants": "New rules disabled; priority ASC then ID ASC (highest priority last wins), atomic per rule and fail-open on error; cannot change scheme/host/port, framing, Host or Proxy-* headers; body 1 MiB/text only. Sensitive fields HMAC-masked and excluded from FTS/sharing.",
+      "integrations": "Capture proxy, traffic archives, evidence tags; management API (no dedicated rule-management page).",
+      "acedia": "crates/acedia-net/src/rewrite.rs",
+      "state": "in_progress",
+      "verification": [
+        "rewrite::tests::validation_refuses_what_a_rule_must_never_do",
+        "rewrite::tests::enabled_rules_run_in_priority_order_and_invalid_rules_are_reported",
+        "rewrite::tests::a_rule_is_atomic_and_fails_open",
+        "rewrite::tests::bodies_are_skipped_when_binary_large_encoded_or_streamed",
+        "rewrite::tests::a_rewritten_body_drops_headers_that_no_longer_describe_it",
+        "rewrite::tests::only_the_path_and_query_of_a_url_can_change",
+        "rewrite::tests::sensitive_actions_leave_no_value_and_a_keyed_fingerprint",
+        "rewrite::tests::matchers_combine_with_and",
+        "local_lab::rewrite_rules_change_what_flows_and_leave_a_trace",
+        "acedia_runtime::tests::rewrite_rules_are_validated_before_they_apply_and_survive_a_restart"
+      ],
+      "remaining": "request and response rules run in priority order, atomically and fail open; they cannot change the scheme, host, port, framing, Host or Proxy-* headers, body rules skip binary, large, encoded and streamed bodies, sensitive values stay out of the trace with a process-scoped fingerprint, and the exchange keeps the original messages with the trace in its labels; tamper hooks, the exchange_rewrites tables, response streaming and the traffic api are missing"
+    },
+    {
+      "id": "U065",
+      "upstream": "traffic/hookvm/*`, `server/traffic_hooks.go`, `db/traffic_tamper_hooks.go",
+      "behavior": "Optional operator-only constrained-Go tamper hooks and dry runs/version rollback.",
+      "invariants": "Kill switch off by default; declarative rules first, hooks second; deterministic AST/VM max100k steps/4MiB/depth32/25ms per hook/100ms phase; errors atomically roll back and fail open; created disabled, source+matchers sealed, 20 revisions. No model tool exposure.",
+      "integrations": "`ARTEX_TAMPER_HOOKS_ENABLED`, Traffic Hooks tab.",
+      "acedia": "crates/acedia-net/src/hooks.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U066",
+      "upstream": "traffic/external.go`, `server/traffic_ingest.go`, `extension/*",
+      "behavior": "Browser debugger extension ingests operator-driven tab traffic.",
+      "invariants": "Manifest V3 debugger/storage/tabs/all_urls; batches 10 (API max50), body cap256KiB, max500 in-flight requests, skips binary MIME and strips credentials from query; unsent in-memory queue is lost on browser restart. Server 32MiB request cap.",
+      "integrations": "Chrome extension → `POST /api/traffic/ingest`.",
+      "acedia": "crates/acedia-net/src/traffic.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U067",
+      "upstream": "traffic/har.go`, `server/traffic_har.go",
+      "behavior": "HAR 1.2 import/export with filtering and round-trip IDs.",
+      "invariants": "Import max32MiB/2000 entries, valid entries survive per-entry errors; `_artexExchangeId` preserves identity, external ID deterministic SHA-256 recipe, existing hot rows win. Export max2000 entries, 20MiB raw headers/bodies and 31MiB JSON; truncation explicit. Capture rewrites not applied on import.",
+      "integrations": "Traffic page import/export and external DevTools/proxies.",
+      "acedia": "crates/acedia-net/src/har.rs",
+      "state": "in_progress",
+      "verification": [
+        "har::tests::an_entry_is_parsed_or_refused_with_its_reason",
+        "har::tests::bodies_cookies_forms_and_protocols_follow_the_specification",
+        "har::tests::an_imported_id_is_deterministic_and_a_preserved_one_wins",
+        "har::tests::import_is_idempotent_bounded_and_survives_bad_entries",
+        "har::tests::export_respects_its_caps_and_round_trips_through_import",
+        "acedia_runtime::tests::har_import_and_export_go_through_the_sealed_traffic_book"
+      ],
+      "remaining": "import accepts at most 2000 entries and 32 MiB of decoded bodies, keeps valid entries when others fail, strips url userinfo and never applies rewrite rules; a repeated import is idempotent through a deterministic id or the preserved exchange id; export emits at most 1000 entries, 20 MiB of raw headers and bodies and 31 MiB of json, reports which cap stopped it, and carries masked header values; an artex string id that is not a uuid receives the deterministic id instead of its own"
+    },
+    {
+      "id": "U068",
+      "upstream": "traffic/stream.go",
+      "behavior": "WebSocket/SSE handshake and directional message evidence.",
+      "invariants": "Messages have seq/direction/type/event/size/preview/blob/truncated metadata and pagination; oversized content spills by SHA-256. Traffic tool retrieves recorded messages without network sends.",
+      "integrations": "Traffic record inspector, `traffic_messages`.",
+      "acedia": "crates/acedia-net/src/proxy_stream.rs",
+      "state": "in_progress",
+      "verification": [
+        "ws::tests::frames_decode_with_every_length_form_and_the_mask_rule",
+        "ws::tests::fragments_are_reassembled_and_control_frames_pass",
+        "sse::tests::events_are_dispatched_at_blank_lines",
+        "traffic::tests::stream_messages_are_sealed_paged_and_bounded",
+        "proxy_stream::tests::a_websocket_relay_records_both_directions_and_ignores_control_frames",
+        "proxy_stream::tests::an_sse_relay_records_events_as_they_arrive",
+        "local_lab::websocket_and_sse_streams_are_recorded_through_the_proxy"
+      ],
+      "remaining": "a websocket handshake is answered on the raw connection for plain and intercepted https requests, both directions are relayed byte for byte and every text and binary message is sealed in arrival order; a server-sent event response streams to the client while each event is recorded; one payload is cut at 1 MiB, a stream keeps 10000 messages and 32 MiB and leaves a marker with what it dropped; messages are reloaded with the book; a websocket through the socks5 listener, the exchange_rewrites tables and the traffic api are missing"
+    },
+    {
+      "id": "U069",
+      "upstream": "traffic/identity_diff.go",
+      "behavior": "Compares two recorded authorization-test exchanges.",
+      "invariants": "No network or credential/body values returned; compares method/URL/noncredential headers/body/status and top-level JSON field names; body≤1MiB; gzip/zlib/Brotli decoded; large JSON IDs precise. Incomplete or rewritten evidence blocks body comparison; never proves IDOR by itself.",
+      "integrations": "`diff_identity`, `docs/identity-diff.md`.",
+      "acedia": "crates/acedia-net/src/identity.rs",
+      "state": "in_progress",
+      "verification": [
+        "identity::tests::equal_evidence_matches_and_json_order_does_not_count",
+        "identity::tests::credential_and_field_differences_are_named_without_their_values",
+        "identity::tests::changed_fields_are_bounded",
+        "identity::tests::incomplete_encoded_rewritten_and_streamed_evidence_blocks_the_body_comparison",
+        "runtime::tests::evidence_binds_once_and_rejects_incomplete_or_foreign_records"
+      ],
+      "remaining": "the diff of two recorded exchanges reports both statuses, whether method, url, non-credential headers and request body match, whether credentials were the same, different or not observed, response equality and changed top-level json fields, without returning any credential or body value; gzip and deflate bodies are decoded for the comparison and json key order is ignored; the body comparison is omitted with a named limitation when evidence is incomplete, rewritten, streamed, oversized, undecodable or encoded with brotli or a stacked encoding"
+    },
+    {
+      "id": "U070",
+      "upstream": "traffic/fts_queue.go",
+      "behavior": "Asynchronous body full-text indexing.",
+      "invariants": "Only unsensitive unrewritten-or-provenance-appropriate content is indexed; deletion/GC cleans queue; full-text query requires body term length≥3 and host constraint.",
+      "integrations": "`traffic_search`, Traffic filters.",
+      "acedia": "crates/acedia-agent/src/runtime/traffic.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::evidence_binds_once_and_rejects_incomplete_or_foreign_records"
+      ],
+      "remaining": "traffic_search scans sealed exchanges of the task with a host and term constraint; the asynchronous body index and its deletion cleanup are missing"
+    },
+    {
+      "id": "U071",
+      "upstream": "traffic/socks5.go`, `traffic/raw_tcp.go",
+      "behavior": "Opt-in loopback SOCKS5 CONNECT and raw TCP recording.",
+      "invariants": "Off by default and requires recorder; only CONNECT; target gate + noise then pinned dial; 64 concurrent streams, 4MiB/direction captured with exact total byte counts/truncation, half-close support. Username auth carries pace marker, not credential verification.",
+      "integrations": "`ARTEX_SOCKS5_*`; `raw_tcp_streams` SQLite.",
+      "acedia": "crates/acedia-net/src/socks5.rs",
+      "state": "in_progress",
+      "verification": [
+        "local_lab::socks5_connect_records_raw_tcp_streams_and_refusals",
+        "acedia_runtime::tests::the_socks5_listener_serves_started_tasks_and_records_streams",
+        "supervisor::tests::a_supervised_proxy_binds_both_listeners_and_stops",
+        "traffic::tests::a_large_stream_keeps_an_exact_count_a_preview_and_a_sealed_blob",
+        "socks5::tests::a_domain_target_reads_as_an_authority_not_a_scheme"
+      ],
+      "remaining": "only connect is served, with rfc 1929 task credentials, the target gate, pacing and a pinned dial, at most 64 streams, 4 MiB captured per direction with exact totals, sealed records and half-close relays; the separate stream store tables of upstream live inside the sealed traffic book, the pace-marker username is not distinguished, transparent capture is not implemented"
+    },
+    {
+      "id": "U072",
+      "upstream": "traffic/socks5_udp.go`, `traffic/raw_udp.go",
+      "behavior": "Opt-in SOCKS5 UDP ASSOCIATE with raw datagram recording.",
+      "invariants": "IPv4-first, no fragmented datagram reassembly, client/source pinning and per-datagram target checks; max1000 datagrams and 4MiB per association; closes with TCP control connection. Denied datagrams dropped, never recorded as forwarded.",
+      "integrations": "`ARTEX_SOCKS5_UDP_ENABLED`; `raw_udp_datagrams`.",
+      "acedia": "crates/acedia-net/src/udp.rs",
+      "state": "in_progress",
+      "verification": [
+        "local_lab::udp_associate_relays_scoped_datagrams_and_records_each_one",
+        "local_lab::udp_associate_is_refused_unless_it_is_enabled",
+        "acedia_runtime::tests::udp_associate_is_opt_in_persists_and_records_datagrams",
+        "udp::tests::client_packets_are_decoded_refused_or_deferred_to_resolution",
+        "udp::tests::reply_packets_round_trip_an_ipv4_source"
+      ],
+      "remaining": "udp associate is opt-in, ipv4 first, pins the client source to its first datagram, checks every destination against the target gate and a scoped resolution, forwards at most 1000 datagrams and 4 MiB per association, closes with the tcp control connection or after an idle interval, and records each datagram sealed; upstream peer filtering relies on the forwarded-peer set, the transparent listener of upstream is not implemented"
+    },
+    {
+      "id": "U073",
+      "upstream": "traffic/transparent*.go",
+      "behavior": "Opt-in Linux IPv4 transparent TCP listener using `SO_ORIGINAL_DST`.",
+      "invariants": "No firewall mutation by ARTEX; rejects non-Linux, IPv6 and self-redirect; gate applies IP/CIDR only; stores in same raw TCP store with shared bounds.",
+      "integrations": "`ARTEX_TRANSPARENT_TCP_*`, operator iptables/nftables.",
+      "acedia": "crates/acedia-net/src/transparent.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U074",
+      "upstream": "traffic/pace.go`, `egress/pace.go",
+      "behavior": "Paces Bash through marked recording-proxy connections without double-governing native HTTP.",
+      "invariants": "Proxy userinfo `artex-pace` identifies marked Bash calls; no pacing on off; wait applies token+jitter but no slot/cache/retry. Best effort only when command uses proxy.",
+      "integrations": "Worker `proxyEnv`, `intercept` hook `AfterDial`.",
+      "acedia": "crates/acedia-net/src/traffic.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U075",
+      "upstream": "intercept/intercept.go",
+      "behavior": "User-configured PreToolUse rules and pending decisions.",
+      "invariants": "Priority highest first, allow/deny/ask; first-match with special persistence/target handling; malformed dynamic compound command becomes possible match (fail closed for deny, never auto-allow allow). Store errors block. `argvAllow` is simple-command-only; compound evaluator covers pipelines/lists/heredocs/wrappers with depth/candidate/step bounds.",
+      "integrations": "DB intercept rules, Norma hooks, approval records.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U076",
+      "upstream": "intercept/alwaysallow_denylist.go",
+      "behavior": "Prevents unsafe persistent argv allow rules.",
+      "invariants": "Allow applies only Bash single simple commands and exact derived prefixes. Interpreters, launchers, package managers, VCS, scanners, orchestration and destructive programs are code-denylisted independent of DB.",
+      "integrations": "“Always allow” approval action, seeded persistent tool guard.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::guard::tests::persistent_allow_never_names_a_code_denied_program",
+        "acedia_agent::runtime::tests::bash_runs_one_simple_command_under_intercept_rules"
+      ],
+      "remaining": "the code-owned denylist normalizes program names and an argv allow rule applies to one simple command only; the console display of refused rules is missing"
+    },
+    {
+      "id": "U077",
+      "upstream": "intercept/persistence.go`, `db/intercept_persistence_seed.go",
+      "behavior": "Mandatory approval for persistent skill/tool/MCP changes.",
+      "invariants": "Matching deny wins; otherwise built-in ask; user allow cannot skip approval; `HumanOnly=true` even in Turbo. Only console can disable those rules.",
+      "integrations": "`create_*`, `update_*` skills/custom tools/MCP.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U078",
+      "upstream": "intercept/target_extract.go`, `intercept/target.go",
+      "behavior": "Extracts declared network targets from shell/tool JSON with bounded lexical scanners.",
+      "invariants": "Unknown tools scanned by default; known local/platform/no-target list explicit. Bash detects URLs/IP:port/host:port/CIDR but not arbitrary bare filenames. Declared-target extraction is not proof against undeclared network access.",
+      "integrations": "Bash, shell, Monitor, WebFetch, custom/MCP, deferred unwrapping.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U079",
+      "upstream": "intercept/target_gate.go`, `intercept/target_request.go",
+      "behavior": "Per-target approval requests and pins.",
+      "invariants": "Deny checked pre/post DNS; max5 unpinned targets/call; pending expiration and one-decision atomic revision; pins bind exact addresses and port (0=all ports), IP sets are never merged across pins. `name_only` applies only proxy CONNECT/SOCKS validation.",
+      "integrations": "`ApproveTarget`, `TargetPin`, global/task block rules, exemptions.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::refused_targets_never_use_prior_grants_or_duplicate_pending_reviews",
+        "acedia_runtime::tests::approvals::malformed_foreign_and_denied_requests_never_extend_scope",
+        "acedia_runtime::tests::desk::a_deny_rule_can_be_added_and_a_rule_removed_for_a_running_task",
+        "acedia_runtime::tests::desk::an_operator_allow_rule_extends_one_task_only",
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set"
+      ],
+      "remaining": "the refusal path checks explicit denies and the current claim. it returns the pending id for a repeated target and does not treat an earlier decision as permission. address and port pin sets, exemptions, request limits and durable expiry are not established. an operator adds an allow or a deny rule and removes an exact rule for one task from the desktop or the cli. a running task proxy receives the change at once. removing a deny rule waits for a second click because it can widen the task"
+    },
+    {
+      "id": "U080",
+      "upstream": "intercept/target_dial.go`, `intercept/target_redirect.go",
+      "behavior": "Final-dial DNS pinning and redirect validation in native HTTP paths.",
+      "invariants": "Rechecks hostname and freshly resolved addresses against covering pin/block rules, dials selected compared address; redirect hop re-evaluated with parent reservation and cannot silently leap origin/scope.",
+      "integrations": "`PinnedDialer`, WebFetch/custom tool/enrich/browser guard.",
+      "acedia": "crates/acedia-net/src/resolver.rs",
+      "state": "in_progress",
+      "verification": [
+        "resolver::tests::addresses_are_scoped_and_the_first_resolution_is_pinned",
+        "http_client::tests::local_http_is_captured_after_dns_and_scope_checks"
+      ],
+      "remaining": "every upstream address of the recording proxy is checked against the task scope and the never-list and the first resolution of a host is pinned; redirect hops are not re-evaluated because redirects are never followed"
+    },
+    {
+      "id": "U081",
+      "upstream": "guard/guard.go`, `intercept/closed_judge.go",
+      "behavior": "Wires global + task rules, target gate, optional judge and audit/failure attribution.",
+      "invariants": "Planner/mainagent target-only mode uses built-in deny+target gate only; workers/chat use full rules and 2,000-entry audit ring. Deterministic rule match outranks fallback model; fallback require labels required+pass+caution supported; require label unsupported→caution.",
+      "integrations": "`intercept`, `agent.session` pre/post hooks.",
+      "acedia": "crates/acedia-agent/src/runtime/exec.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::bash_runs_one_simple_command_under_intercept_rules"
+      ],
+      "remaining": "bash passes deny, ask, allow-by-rule and turbo decisions and a code-denied program falls back to approval; the model judge fallback, 2000-entry audit ring and target-only mode are missing"
+    },
+    {
+      "id": "U082",
+      "upstream": "intercept/closed_judge.go`, `intercept/prompt.go`, `intercept/review_context.go",
+      "behavior": "Optional structured model judge when no rule decides.",
+      "invariants": "Independent configured model, bounded sanitized context and closed decision contract; assistant thinking/prose is not authorization. Provider failure cannot silently auto-approve; approval records identify model source.",
+      "integrations": "LLM profile/provider, approval history.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U083",
+      "upstream": "intercept/risk.go",
+      "behavior": "Deterministic pending-action risk display.",
+      "invariants": "0–100 low<30/medium30–69/high≥70; additive shell patterns, base shell10, destructive+60, scanners+30, file writes30 (+40 sensitive), unknown/MCP≥30. Score recomputed at read, not stored.",
+      "integrations": "Approval UI, judge/Telegram summaries.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U084",
+      "upstream": "intercept/stateful_guard.go",
+      "behavior": "Baseline-before-mutation and one-mutation-writer-per-(task,host) lease.",
+      "invariants": "Default on; mutation requires a recorded read-only baseline; lease heartbeat default TTL900s (>Norma600s tool timeout), stale reclaim; reentrant same holder, queue caps1024/waiter16; `wait_for_lease` default120s cap300s.",
+      "integrations": "Bash/custom HTTP/WebFetch, `lease_status`, `wait_for_lease`.",
+      "acedia": "crates/acedia-agent/src/runtime/exec.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline"
+      ],
+      "remaining": "a mutating request needs a completed read-only baseline and holds one mutation lease per task and host, with lease_status and wait_for_lease bounded; queue caps and stale-lease reclaim beyond expiry are missing"
+    },
+    {
+      "id": "U085",
+      "upstream": "db/turbo.go`, `server/task_control.go",
+      "behavior": "Optional per-task Turbo automatic acceptance.",
+      "invariants": "Turbo is locked atomically against pending/task updates; never decides `human_only` or no-task requests; target approval uses same transaction/pin semantics as human and records actor `turbo`. Target gate disabled produces system denial.",
+      "integrations": "Tasks table `turbo`, approval UI.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::guard::tests::mandatory_review_cannot_self_approve_or_reopen_a_decision"
+      ],
+      "remaining": "constructing a mandatory review leaves it pending even in turbo. the guard test does not establish persistent human-only rules, transactional task toggles, attribution or pin semantics"
+    },
+    {
+      "id": "U086",
+      "upstream": "db/intercept_execution.go`, `db/intercept_detail.go`, `db/intercept.go",
+      "behavior": "Immutable approval history, execution focus and sanitized audit details.",
+      "invariants": "Single-use pending→terminal transition; preserves rule name/config digest, timeout, exact tool input, target snapshot, actor class, rule revision; late/duplicate decisions cannot reopen. Model/user timeouts are distinguished from operator denials.",
+      "integrations": "Approval Records, task/chat approval drawer, exports.",
+      "acedia": "crates/acedia-runtime/src/approvals.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::pause_resume_and_decisions_follow_their_contracts",
+        "acedia_ui::runtime_tests::desktop_actions_run_the_shared_runtime_handlers",
+        "acedia_agent::runtime::tests::nonblocking_review_and_system_timeout_never_override_a_human",
+        "acedia_runtime::tests::activity::an_operator_question_stops_the_batch_without_inventing_an_observation",
+        "acedia_runtime::tests::approvals::a_failed_decision_audit_leaves_the_question_pending_and_held",
+        "acedia_runtime::tests::approvals::a_rejected_snapshot_cannot_leave_a_false_decision_audit",
+        "acedia_runtime::tests::approvals::a_late_answer_cannot_requeue_a_replaced_claim",
+        "acedia_runtime::tests::approvals::the_losing_runtime_cannot_publish_an_opposite_decision",
+        "acedia_runtime::tests::approvals::competing_reviewers_commit_exactly_one_answer_and_one_audit",
+        "acedia_runtime::tests::approvals::the_sealed_request_and_terminal_history_cannot_be_rewritten_by_a_save",
+        "acedia_runtime::tests::approvals::questions_require_the_original_task_and_waiting_generation",
+        "acedia_runtime::tests::approvals::a_scope_decision_and_both_audits_commit_once_or_not_at_all",
+        "acedia_runtime::tests::desk::a_waiting_direction_without_a_request_can_be_cancelled_and_lets_the_task_settle",
+        "acedia_runtime::tests::desk::a_direction_waiting_on_an_answerable_request_is_answered_in_review",
+        "acedia_ui::host::selection_tests::an_unanswerable_waiting_direction_is_listed_for_review_and_can_be_cancelled"
+      ],
+      "remaining": "local operator decisions, intent changes and audits commit together. the application leaves unanswered requests pending. only the isolated wait distinguishes a system timeout. durable timeout, remote identity, rule and model attribution, rule snapshots, execution links and approval exports are missing. a direction that waits for an answer no request can confirm is listed in the approvals panel and can be cancelled by the operator. nothing is inferred and it is not run again. a question that can be answered is refused there and answered in review. remote identity, durable expiry and exports are still missing"
+    },
+    {
+      "id": "U087",
+      "upstream": "sandbox/types.go`, `sandbox/validate.go`, `sandbox/client.go`, `sandbox/runner.go",
+      "behavior": "Runner protocol, config, auth and bounded Exec API.",
+      "invariants": "`required` default, `off` explicit degraded; token mandatory and constant-time compared on every endpoint; direct Unix Docker socket only, ambient proxy off; API bodies≤1MiB, responses≤4MiB, exec streams≤1MiB each, timeout≤1h. Retry only DNS/dial and GET 5xx.",
+      "integrations": "`/v1/health`, `/exec`, `/kill`, `DELETE`, `/mcp`.",
+      "acedia": "crates/acedia-net/src/runner.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U088",
+      "upstream": "sandbox/docker.go`, `sandbox/proxy.go`, `sandbox/policy.go",
+      "behavior": "One worker and scoped egress proxy per task plus network lifecycle.",
+      "invariants": "Worker uid/gid10001, read-only root, cap-drop all/no-new-privileges, 2g/2CPU/512PID, `/workspace` only plus approved RO extras, internal network. Egress resolves with DNS pinning and deny-before-allow; mixed DNS chooses allowed address; no direct external route by removing env. Deletion kill-before-network and preserves failed-cleanup state.",
+      "integrations": "Docker daemon through runner, per-task proxy, `egress.jsonl`, capture chain.",
+      "acedia": "crates/acedia-net/src/access.rs",
+      "state": "in_progress",
+      "verification": [
+        "local_lab::https_is_intercepted_recorded_and_governed_by_the_task_token",
+        "acedia_runtime::tests::capture_serves_only_started_authorized_tasks",
+        "access::tests::a_task_token_governs_access_and_scope",
+        "process::tests::a_local_command_reaches_the_network_only_through_the_recording_proxy"
+      ],
+      "remaining": "each task carries a constant-time token and a live scope for the egress proxy, tools receive the proxy url, and an undeclared target is refused; the per-task container network that reaches only the proxy, the docker runner and the egress jsonl audit are missing"
+    },
+    {
+      "id": "U089",
+      "upstream": "sandbox/never.go`, `internal/managementnet/addresses.go",
+      "behavior": "Hard-denied management and metadata address ranges.",
+      "invariants": "Includes loopback/unspecified/link-local/private policy defaults plus `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, NAT64/6to4 and Alibaba `100.100.100.200`; integration exceptions cannot open metadata or management overlay.",
+      "integrations": "Egress policies, model listing/notifications SSRF validators.",
+      "acedia": "crates/acedia-net/src/runner.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U090",
+      "upstream": "sandbox/extra_binds.go",
+      "behavior": "Operator-approved extra read-only bind mounts.",
+      "invariants": "Empty root allowlist denies; host root must identity-mount into runner RO; source canonicalized and cannot be socket/device/FIFO or protected dirs; container target strictly `/mnt/extra/...`, never `/workspace`; `:rw` refused.",
+      "integrations": "`ARTEX_WORKER_EXTRA_BINDS`, `_ROOTS`.",
+      "acedia": "crates/acedia-net/src/runner.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U091",
+      "upstream": "cmd/artex-exec-wrap/main.go`, `cmd/artex-nmap/main.go",
+      "behavior": "Worker-process supervision and proxy-only TCP connect scanning.",
+      "invariants": "Wrapper reaps children, kills uid with signal escalation and direct exec timeout. nmap supports only connect mode; scans ≤1024 targets×ports, default16 in flight; open only on successful SOCKS connect, everything else `inconclusive`, never inferred closed/filtered; raw SYN/UDP/ICMP rejected.",
+      "integrations": "Worker image `PATH`, egress SOCKS5, Nmap XML ingest.",
+      "acedia": "crates/acedia-net/src/execwrap.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U092",
+      "upstream": "agent/filetools_identity*.go`, `server/execpriv*.go`, `server/isolation*.go",
+      "behavior": "Drops local execution and file access to executor and lockdown checks.",
+      "invariants": "Executor uid/gid10001 default; keys/config not readable; root-owned data layout permissions; privileged panel has DB/API keys but not direct agent shell in required mode. Startup isolation self-test can be bypassed only explicit `ARTEX_ALLOW_UNISOLATED=1` with loud warning.",
+      "integrations": "Local exec shim, file tools, Docker security model.",
+      "acedia": "crates/acedia-agent/src/files.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U093",
+      "upstream": "agent/sandbox.go`, `agent/webfetch.go`, `server/mcp_sandbox.go",
+      "behavior": "Applies required-sandbox scope to Bash, WebFetch and MCP rather than only shell.",
+      "invariants": "Refreshes scope/deny per operation and fails when policy unreadable; redirect checks and proxy dial use task policy dynamically. Task MCP cannot cross task IDs and no panel fallback; remote result `Extra` stripped.",
+      "integrations": "`SandboxRunInfo`, runner, scope approvals.",
+      "acedia": "crates/acedia-agent/src/runtime/exec.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline"
+      ],
+      "remaining": "webfetch goes through the scoped, paced and recorded http path with bounded text; task mcp confinement and dynamic policy refresh for required sandboxes are missing"
+    },
+    {
+      "id": "U094",
+      "upstream": "agent/network_access.go`, `docs/network-access.md",
+      "behavior": "Explicit model declaration for new task network access.",
+      "invariants": "No DNS or connection; returns in_scope/approval_pending/denied. Creates unapproved `agent` scope row; operator adding same host upgrades approval. Includes all ports/subdomains; changes on later operations only; failed refresh blocks execution.",
+      "integrations": "Task Overview scope UI, required proxy.",
+      "acedia": "crates/acedia-agent/src/runtime/write.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::goals_assets_coverage_and_scope_requests_keep_their_contracts",
+        "acedia_agent::runtime::tests::review_refuses_ambiguous_raw_targets_and_does_not_log_private_input",
+        "acedia_runtime::tests::approvals::malformed_foreign_and_denied_requests_never_extend_scope"
+      ],
+      "remaining": "network_access declares a single exact host without a lookup or connection. pending requests do not change scope. no separate agent scope row, overview, operator-added upgrade, automatic subdomain grant or full refresh protocol"
+    },
+    {
+      "id": "U095",
+      "upstream": "mcphttp/client.go`, `mcphttp/ssrf.go",
+      "behavior": "Remote Streamable HTTP and legacy SSE MCP clients.",
+      "invariants": "Protocol 2025-11-25 with 2025-06-18 fallback and legacy 2024-11-05; configured env map supplies headers including Authorization; 8MiB cap; same-origin redirects/endpoints only; optional insecure TLS; sandbox/unmanaged egress validators.",
+      "integrations": "`mcp__server__tool`, remote MCP/ScopeSentry/GSC.",
+      "acedia": "crates/acedia-integrations/src/mcp.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U096",
+      "upstream": "sandbox/mcp.go`, `sandbox/docker_mcp.go`, `cmd/artex-mcp-bridge/main.go",
+      "behavior": "Administrator-profile task-scoped stdio MCP containers.",
+      "invariants": "No task-selected image/command/mount; max16 profiles; per-task+server serialized persistent session, profile fingerprint replaces changed config; no replay after failed call. 900KiB calls, split base64 argv chunks, no credential-style env vars.",
+      "integrations": "`ARTEX_MCP_PROFILES_FILE`, Docker init, REA 6.8.0 example.",
+      "acedia": "crates/acedia-net/src/runner.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U097",
+      "upstream": "agent/provider.go",
+      "behavior": "Standalone env provider and DB profile construction, transport wrapping and connection test.",
+      "invariants": "Formats `anthropic`, `openai`, `openai-responses`, `ollama`, `bedrock-gateway`; env `ANTHROPIC_*`, `OPENAI_*`, `ARTEX_LLM_*` fallback. No configured provider means engine idles, UI runs. Stream defaults true; output window default 200K compaction floor 32K compaction math. `Complete` and `Stream` observed separately for tool/thinking support.",
+      "integrations": "Norma provider, `llmrec`, optional proxy, retry, health pool, affinity.",
+      "acedia": "crates/acedia-llm/src/transport.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_llm::transport::tests::chat_completions_echoes_tool_calls_and_results",
+        "acedia_llm::transport::tests::anthropic_merges_tool_results_into_one_user_turn",
+        "acedia_llm::transport::tests::responses_items_round_trip_through_decode",
+        "acedia_llm::transport::tests::ollama_tool_calls_decode_from_native_message"
+      ],
+      "remaining": "tool calls and results round-trip through chat completions, anthropic messages, responses and ollama bodies offline; streaming output, thinking/effort controls, model-window compaction and connection probes are missing"
+    },
+    {
+      "id": "U098",
+      "upstream": "agent/bedrock_gateway.go",
+      "behavior": "Adapts Anthropic Messages requests to AWS Bedrock InvokeModel and compatible Chat Completions gateways.",
+      "invariants": "HTTPS required except localhost HTTP, bearer required; custom headers≤8KiB/20, reserved auth/host/API fields rejected. AWS eventstream decode, thinking disable maps seven Bedrock fields plus type; on Anthropic-body rejection switches once to Chat Completions shape, never host redirect.",
+      "integrations": "Optional provider API key/proxy/custom endpoint.",
+      "acedia": "crates/acedia-llm/src/transport.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U099",
+      "upstream": "llmpool/pool.go`, `llmpool/health.go`, `db/llmhealth.go",
+      "behavior": "Profile chain/failover with priorities and persistent circuit breakers.",
+      "invariants": "Active/profile-bound head outranks priorities, equal ranks rotate; insufficient context members skipped. Failover only before any stream event; after output never replay elsewhere. Hard errors trip once; transient default3; cooldown 1m/5m/30m or overrides; UI Recover now resets persisted state.",
+      "integrations": "`llm_profiles`, `task_llm_profiles`, agents and health UI.",
+      "acedia": "crates/acedia-llm/src/pool.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::desk::a_profile_can_be_edited_or_removed_and_a_chain_bound_to_one_task",
+        "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
+        "acedia_ui::host::selection_tests::a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task"
+      ]
+    },
+    {
+      "id": "U100",
+      "upstream": "llmpolicy/policy.go`, `agent/session_affinity.go`, `docs/maas-cache-affinity.md",
+      "behavior": "Provider-specific session header/cache-key policy and TokenHub recovery.",
+      "invariants": "Only exact HTTPS hostname+port443+path/format matches get auto behavior; unknown hosts get no auto hints. Modes off/auto/custom/session independently normalized. `prompt_cache_key=session` only OpenAI formats. TokenHub 410 code can retry once after clearing/recovering binding, per-provider/origin/session max4096/24h.",
+      "integrations": "LLM settings policy preview, connection test, profile storage.",
+      "acedia": "crates/acedia-llm/src/affinity.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U101",
+      "upstream": "llmrec/llmrec.go`, `llmrec/capture.go",
+      "behavior": "Decorates every provider call to persist request/response metadata plus optional raw bodies and usage.",
+      "invariants": "Off until `llm_record` enabled; errors and abandoned streams recorded; streaming terminal usage merges deltas without double counting. Bodies switch back on after `Complete` too. Diagnostic view names task/agent/model/provider and timings.",
+      "integrations": "LLM Recording page, `llm_usage` and budget metering.",
+      "acedia": "crates/acedia-llm/src/pool.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::step_runs_planner_and_worker_then_persists_their_traces"
+      ],
+      "remaining": "usage is recorded per model call with the task and intent and feeds budget metering; optional raw request and response recording and abandoned stream capture are missing"
+    },
+    {
+      "id": "U102",
+      "upstream": "llmrec/context_telemetry.go`, `db/llm_context.go`, `docs/context-telemetry.md",
+      "behavior": "Default-on size-only LLM context composition metrics.",
+      "invariants": "Independent of raw recording; stores no prompt/tool/message bodies. Measures static/dynamic system split, tools/messages bytes/counts, last message, tool result subset, cache usage; one insert/call and can be disabled. Optional worker cache-prefix split is byte-identical when off baseline.",
+      "integrations": "`ARTEX_CONTEXT_TELEMETRY`, `_BOUNDED_CONTEXT`, `_CACHE_PREFIX`, `_COMPACTION_MEMO`; `/api/llm/context/*`.",
+      "acedia": "crates/acedia-llm/src/pool.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U103",
+      "upstream": "agent/session_affinity.go",
+      "behavior": "Adds logical session ID headers/body cache hints without leaking them into diagnostics.",
+      "invariants": "Base session ID is transcript identity; custom header never overrides auth/host/cookie reserved names; proxy preserved; header values withheld from test status/log. Recovery and redirect rules do not broaden origins.",
+      "integrations": "`llmpolicy`, profile model.",
+      "acedia": "crates/acedia-llm/src/affinity.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U104",
+      "upstream": "db/config.go`, `db/llmretry.go`, `db/llm_usage.go",
+      "behavior": "Persistent LLM profile/retry/usage model.",
+      "invariants": "Stores formats, API base/key/proxy/thinking/stream/window/max output/affinity/retry and priority. Cost breakdown includes input/output/cache read/cache write/agent. Default retries follow SDK with globally and per-profile bounded overrides.",
+      "integrations": "System → LLM, tasks, dashboard, LLM judge/failover.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::profiles::tests::refuse_inline_keys_and_ambiguous_endpoints",
+        "acedia_runtime::profiles::tests::failed_audit_does_not_publish_profile",
+        "acedia_runtime::profiles::tests::stale_session_cannot_replace_profile",
+        "acedia_ui::host::selection_tests::profile_pointer_and_keyboard_save_and_reopen_offline",
+        "acedia_ui::host::selection_tests::profile_inline_key_is_masked_and_never_queued",
+        "acedia_ui::host::selection_tests::profile_cancel_or_change_before_poll_prevents_save",
+        "acedia_runtime::tests::desk::execution_and_nuclei_settings_are_explicit_audited_and_reloaded",
+        "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
+        "acedia_runtime::tests::desk::a_profile_can_be_edited_or_removed_and_a_chain_bound_to_one_task",
+        "acedia_ui::host::selection_tests::a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task"
+      ],
+      "remaining": "the execution backend and the nuclei paths are stored settings with an audit row. they are the only settings the desktop can change"
+    },
+    {
+      "id": "U105",
+      "upstream": "agent/providerstop.go`, `agent/planner_progress.go",
+      "behavior": "Provider stop/refusal tracking for agent loop health.",
+      "invariants": "Anthropic `refusal` and OpenAI `content_filter` are structural stop reasons, not parsed prose; automatic retry/failover does not reinterpret as task failure or approval.",
+      "integrations": "`llmrec.WithStopSink`, planner settlement.",
+      "acedia": "crates/acedia-llm/src/types.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::desk::a_profile_can_be_edited_or_removed_and_a_chain_bound_to_one_task",
+        "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
+        "acedia_ui::host::selection_tests::a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task",
+        "acedia_ui::host::selection_tests::a_model_chain_can_be_reordered_and_shows_recorded_health"
+      ],
+      "remaining": "an operator can add, edit and remove a saved profile and bind an ordered chain with or without rotation to one task. priority, health-based failover and per-role assignment are missing. an operator can reorder a task chain one step at a time. a profile that failed three times running is skipped for thirty seconds and the next one is tried. the order is the only rank: there is no scoring or priority"
+    },
+    {
+      "id": "U106",
+      "upstream": "notify/notify.go`, `notify/channel.go`, `notify/filter.go",
+      "behavior": "Event filtering and channel abstraction for finding created/status changed.",
+      "invariants": "Stateless channels shared concurrently; severity unknown never passes an explicit threshold; event filters include tasks, classes, min severity, status transitions and keywords.",
+      "integrations": "PostgreSQL outbox/delivery log, all adapters.",
+      "acedia": "crates/acedia-integrations/src/notify.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U107",
+      "upstream": "notify/http.go`, `notify/mask.go",
+      "behavior": "Shared outbound HTTP validation, redaction and SSRF boundary.",
+      "invariants": "Mismatch destination invalidates dependent secret linkage so editing URL cannot forward old Authorization to new origin. Redirects blocked for sensitive transport; private/internal addresses require exact host:port `ARTEX_NOTIFY_PRIVATE_ENDPOINTS` entries. Response snippets quoted/redacted.",
+      "integrations": "All HTTP notification channels and test connection.",
+      "acedia": "crates/acedia-integrations/src/notify.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U108",
+      "upstream": "notify/dingtalk.go`, `notify/feishu.go`, `notify/wecom.go",
+      "behavior": "DingTalk/Feishu/WeCom bot messages.",
+      "invariants": "DingTalk optional `timestamp\\nsecret` HMAC-SHA256/base64 signing query; Feishu optional timestamp+sign HMAC key; payload escaping and platform-size-aware whole-item packing.",
+      "integrations": "Bot webhook credentials and signatures, delivery history.",
+      "acedia": "crates/acedia-integrations/src/notify.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U109",
+      "upstream": "notify/slack.go`, `notify/teams.go`, `notify/telegram.go",
+      "behavior": "Slack Incoming Webhook, Teams Workflows Adaptive Card and Telegram HTML messages.",
+      "invariants": "Slack webhook JSON text/mrkdwn; Teams message attachment content type; Telegram token only in URL, optional custom base, HTML escaping, rune-limited packing. Telegram 429 retryable vs config permanent.",
+      "integrations": "Respective external APIs.",
+      "acedia": "crates/acedia-integrations/src/notify.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U110",
+      "upstream": "notify/email.go",
+      "behavior": "SMTP email with implicit TLS or STARTTLS and complete HTML message.",
+      "invariants": "Dial10s/session45s, TLS≥1.2, never sends SMTP auth on unencrypted connection unless localhost library exception; 4xx retry vs 5xx permanent; RFC2047 subject and base64 wrapped body prevents dot-stuffing. Internal-address dial guard applies to SMTP too.",
+      "integrations": "SMTP host/port/credentials/recipients.",
+      "acedia": "crates/acedia-integrations/src/notify.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U111",
+      "upstream": "notify/webhook.go",
+      "behavior": "Generic custom-method/header/body-template JSON webhook.",
+      "invariants": "GET/POST/PUT/PATCH only; user Go template with `json`/`jsons` helpers must render valid JSON; GET sends no body; full batch delivered.",
+      "integrations": "Arbitrary JSON receivers, also Slack/Mattermost/Discord-like systems.",
+      "acedia": "crates/acedia-integrations/src/notify.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U112",
+      "upstream": "server/notifier.go`, `server/notify_api.go`, `db/notification*.go",
+      "behavior": "Durable notification events, pending outbox, digest/serial queue, delivery/retry log.",
+      "invariants": "Per-channel eligibility snapshot and transactions; messages never include full evidence/captured bodies; channel rate/min and digest windows, per-item/count caps, test channel and delivery status/errors. Old/cleanup retention handled by DB/server.",
+      "integrations": "Notifications page, report URL/link-back, `notification_deliveries`.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U113",
+      "upstream": "chatbridge/*`, `server/chatbridge*.go",
+      "behavior": "Inbound Telegram bot, selected-task chat and approvals.",
+      "invariants": "Long polling only no inbound listener; both chat and optional group user allowlists default deny; allow changes restart generation and drop stale updates. `/tasks`, `/task`, `/pause`, `/resume`, `/findings`, `/whoami`, `/help`; selected chat persisted. Approval buttons single-use, selected-chat only, 30min expiry; never evidence bodies/credentials.",
+      "integrations": "Telegram Bot API, task main agent, approval records, link-back setting.",
+      "acedia": "crates/acedia-integrations/src/chatbridge.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U114",
+      "upstream": "server/dnslog.go",
+      "behavior": "Global Interactsh-compatible DNSLog/OAST allocation and polling.",
+      "invariants": "Requires one configured server+callback domain; no public discovery/fallback, redirect following, HTTP downgrade or ambient proxy. Per-owner16/global128 sessions,1h TTL in memory, response2MiB; `create/poll/close`, poll≤16 events/24KiB, bounded field clipping.",
+      "integrations": "System Settings DNSLog, `dnslog` tool, global code-owned OAST prompt policy.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U115",
+      "upstream": "server/sync_scopesentry.go",
+      "behavior": "ScopeSentry MCP-backed asset synchronization workbench.",
+      "invariants": "Creates MCP row `ScopeSentry` with `X-API-Key`, status and tool discovery; list projects/tasks via direct backend MCP call bypassing agent permission only for operator batch. Maps subdomains/apps/services to global asset graph, 5,000/type target cap, company scopes created unapproved (no egress).",
+      "integrations": "`/function/sync`, `mcphttp.Client.Call`, external ScopeSentry.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U116",
+      "upstream": "ghidra/client.go`, `agent/tools_ghidra.go",
+      "behavior": "Optional static native-binary analysis sidecar and seven tools.",
+      "invariants": "`ARTEX_GHIDRA_URL` optional, bearer optional, no ambient proxy/cross-host redirect, upload512MiB, response8MiB, tool96KiB. Upload path confined; repeated bytes reuse job id; analysis never executes uploaded binary.",
+      "integrations": "`docker-compose.ghidra.yml`, unauthenticated network-local default sidecar.",
+      "acedia": "crates/acedia-agent/src/runtime/mod.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::runtime::tests::unimplemented_and_unconfigured_tools_fail_explicitly"
+      ],
+      "remaining": "the seven ghidra tools stay in the catalog and return an explicit not-implemented error; the sidecar client does not exist"
+    },
+    {
+      "id": "U117",
+      "upstream": "skills/gsc-sast/SKILL.md`, `skills/rea/SKILL.md`, `sandbox/rea/*`, `Dockerfile.mcp-rea",
+      "behavior": "Playbooks and packaging for GSC and REA static analysis integrations.",
+      "invariants": "GSC verifies findings in bubblewrap, never `GSC_ALLOW_HOST_POC`; REA example pins 6.8.0/JDK21/JADX, task-scoped admin profile, shared `/workspace`, no emulator/ADB/Ghidra provisioning implied.",
+      "integrations": "Remote `mcp__gsc__*`, `mcp__rea__*` dynamic tools.",
+      "acedia": "crates/acedia-net/src/runner.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U118",
+      "upstream": "skills/playwright-cli/SKILL.md`, `server/sharedbrowser*.go`, `db/browser_mcp.go",
+      "behavior": "Seeded browser MCP plus live shared Chromium operator takeover.",
+      "invariants": "`ARTEX_SHARED_BROWSER` default off; Chrome args forbid remote debug address change except explicit lock timeout; external managed browser egress proxies set. SSE screencast, URL/back/forward/reload/new/close tab; hold-for-human pauses agent tools while preserving same profile/tab/cookies.",
+      "integrations": "`mcp__browser__*` tool names by discovery and the shared-browser start lock.",
+      "acedia": "crates/acedia-integrations/src/skills.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U119",
+      "upstream": "archivestore/s3.go`, `server/task_archive_remote.go",
+      "behavior": "Optional S3-compatible cold task archive backend and recovery journal.",
+      "invariants": "No unencrypted mode; SSE-S3 default or KMS ARN validation; HTTPS endpoint except loopback test; full-object size+SHA256+encryption metadata readback, ETag-pinned ranged chunks≤8MiB/5 attempts. Outbox never deletes only local package before DB/object invariants allow; crash recovery cleans uncommitted versions.",
+      "integrations": "AWS SDK credentials or instance roles, `artex-archive-check`.",
+      "acedia": "crates/acedia-integrations/src/archives.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U120",
+      "upstream": "server/task_archives*.go`, `db/task_archives*.go",
+      "behavior": "Archive/create/restore/delete task data, traffic/evidence and graph.",
+      "invariants": "Archive manifest v3 freezes task source; validates paths/hashes, graph/task assets and method+path traffic; does not reactivate task automatically after restore. Restored agent/auto scope requires fresh approval; inherited evidence maps containing source-finding id. Local or S3 URI.",
+      "integrations": "Tasks archive panel, evidence/traffic archive, side-question persistence.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U121",
+      "upstream": "server/update_check.go",
+      "behavior": "Optional latest-release banner.",
+      "invariants": "Only `ARTEX_UPDATE_CHECK` enabled performs request; GitHub latest release API at most once/24h including failures; generic UA, no credentials or identifiers; prerelease/non-numeric dev not compared as older.",
+      "integrations": "GitHub Releases external service.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U122",
+      "upstream": "enrich/enrich.go",
+      "behavior": "Non-LLM asynchronous DNS/HTTP asset enrichment.",
+      "invariants": "Queue1024, per asset 5-minute cooldown, default4 workers; A/AAAA/CNAME via dnsx only with explicit/system resolver (no public hardcode), HTTP body≤1MiB and no redirect. Same target/scope/pinned dial and egress controls; DNS resolver itself is separate egress boundary.",
+      "integrations": "`ARTEX_DNS_RESOLVERS`, asset graph, capture proxy.",
+      "acedia": "crates/acedia-integrations/src/enrich.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U123",
+      "upstream": "internal/testnet/testnet.go",
+      "behavior": "Internal test-only network/HTTP fixture helpers.",
+      "invariants": "Not production feature; provides controlled local target fixtures for security tests.",
+      "integrations": "Go tests only.",
+      "acedia": "crates/acedia-net/tests/local_lab.rs",
+      "state": "implemented",
+      "verification": [
+        "local_lab::complete_http_recording_round_trip"
+      ],
+      "remaining": ""
+    },
+    {
+      "id": "U124",
+      "upstream": "hardening/*`, `egress-guard/*",
+      "behavior": "Deployment hardening examples and network-level egress list setup.",
+      "invariants": "Separate operator-managed scripts/list config, not a second core enforcement path; production scoped proxy remains `sandbox/policy.go`.",
+      "integrations": "Shell/iptables/nftables and DB hardening notes.",
+      "acedia": "crates/acedia-core/src/guard.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U125",
+      "upstream": "server/ssrf_verification.go",
+      "behavior": "Operator-defined single SSRF/OAST verification destination and code-owned usage guidance.",
+      "invariants": "Empty setting is off; on save/read the server never resolves/fetches/normalizes/follows the URL. Absolute HTTP(S), no credentials/fragment/whitespace, max2048. Agent prompt must use exact path+query, cannot substitute public callback service, and callback alone is not proof of target-side SSRF.",
+      "integrations": "System Settings SSRF card; server egress and DNSLog remain separate.",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U126",
+      "upstream": "db/cors_verification.go",
+      "behavior": "Machine-verifiable CORS proof on captured evidence.",
+      "invariants": "Fetch/browser serialized origins validated byte-for-byte incl. lowercase scheme/canonical IP/omitted default ports; multiple valued headers fail closed; wildcard with credentials rejected; otherwise ACAO must exactly equal Origin. `IsCORSFinding` checks canonical vuln class token.",
+      "integrations": "Bound evidence headers and finding verification/report writer.",
+      "acedia": "crates/acedia-core/src/evidence.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_core::evidence::tests::normalized_unicode_quotes_are_case_sensitive_and_keep_disposition"
+      ],
+      "remaining": "negative test only: the cors class returns not assessed even when the quote matches. the independent header proof algorithm is not implemented"
+    },
+    {
+      "id": "U127",
+      "upstream": "server/task_outcome.go`, `db/task_outcome.go`, `db/lessons.go`, `db/skill_gaps.go`, `server/skill_gaps.go",
+      "behavior": "Read-only outcome/cost baselines, deterministic shadow lessons and capability backlog.",
+      "invariants": "Outcome records findings/retests/tokens/tools/skills/time without changing behavior. Lesson admission needs cue+action+live evidence; status reversals retract atomically. Company-scoped retrieval is bounded and rendered as data. Skill gaps aggregate `found=false` misses with hits for rates; no automatic prompt or skill creation.",
+      "integrations": "`/api/tasks/{id}/outcome`, `/lessons`, `/api/skill-gaps`, `ARTEX_RSI_LESSONS`.",
+      "acedia": "crates/acedia-core/src/store.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::desk::a_settled_task_can_be_given_a_goal_and_reopened",
+        "acedia_integrations::reports::tests::a_settled_task_reports_its_recorded_outcome"
+      ],
+      "remaining": "a settled task records a structured outcome with the reason, phase, goals met and open, directions done, failed and cancelled, findings and verified findings, facts, and tokens and turns spent. it is stored with the workspace, shown in the tasks panel and exported as a report section. lessons and skill gaps are missing"
+    },
+    {
+      "id": "U128",
+      "upstream": "web/src/navigation/sidebar/sidebar-items.ts`, `web/src/app/(main)/_components/sidebar/*",
+      "behavior": "Main navigation, company switcher, command search, account and layout preferences.",
+      "invariants": "Groups Overview, Engagements, Evidence, AI&Tools, Guardrails, Administration; company selection narrows dashboard/findings/assets globally. Search includes task-related shortcuts.",
+      "integrations": "All page routes and stores.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_ui::host::selection_tests::a_new_task_keeps_the_company_and_targets_that_were_typed",
+        "acedia_ui::host::selection_tests::a_refused_task_form_keeps_its_text_and_shows_the_reason",
+        "acedia_ui::host::selection_tests::links_open_the_moved_panel_and_a_new_task_finds_its_panel",
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set"
+      ],
+      "remaining": "the tasks panel has a task form, an intent form and an engine switch. the tools panel lists the running registry. the agents, settings and integrations panels show stored state instead of example rows. upstream localization, sidebar and density preferences are missing"
+    },
+    {
+      "id": "U129",
+      "upstream": "web/src/i18n/*`, `web/src/stores/preferences/*`, `web/src/config/*",
+      "behavior": "Localization, themes, density/sidebar/layout and preferences.",
+      "invariants": "English, Turkish, French, Brazilian Portuguese, Simplified Chinese, Vietnamese; English source is key and fallback, browser matching or saved `artex.locale`, dictionary checked for placeholder parity. Preferences persist client-side.",
+      "integrations": "Six registered locales and static export.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_ui::host::selection_tests::fixed_temporary_names_cannot_redirect_a_layout_write",
+        "acedia_ui::state::tests::layout_round_trip_keeps_new_panels_reachable",
+        "acedia_ui::tests::locked_panels_tile_fullscreen_and_ignore_draggers",
+        "acedia_ui::tests::all_scenes_and_panels_are_zero_chroma_oklab",
+        "acedia_ui::tests::theme_workspace_minimize_and_carried_panel_are_interactive",
+        "acedia_ui::tests::report_scene_is_an_offline_fixture_with_distinct_lowercase_freshness_labels"
+      ],
+      "remaining": "local layout persistence uses a private temporary file. rune supports monochrome light and dark themes, locked tiles and optional floating panels. no six-locale catalog, browser language matching, sidebar density or dictionary validation"
+    },
+    {
+      "id": "U130",
+      "upstream": "db/target_gate_posture.go`, `server/target_gate_posture.go`, `web/src/app/(main)/_components/target-gate-posture-banner.tsx",
+      "behavior": "Warns in the global shell about unfinished ungated and Turbo tasks.",
+      "invariants": "Counts committed DB state: unfinished nonterminal only; explicit opt-out is a subset of ungated; Turbo counted independently. Failed/timeout/inconsistent reads render unavailable, never a safe-looking zero; 15s refresh plus focus/event update; other network controls still apply.",
+      "integrations": "Global target posture banner and links to Tasks.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U131",
+      "upstream": "web/src/lib/api.ts`, `web/src/lib/api-fetch.ts`, `web/src/lib/sse.ts`, `web/src/lib/auth.ts",
+      "behavior": "JWT API access, normalized errors, SSE and logout behavior.",
+      "invariants": "Bearer header on API/SSE; no payload in URL beyond selection/query metadata; 401 handling and cookie only for Next route indicator, not backend session.",
+      "integrations": "Every web page.",
+      "acedia": "crates/acedia-ui/src/host.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_ui::runtime_tests::desktop_actions_run_the_shared_runtime_handlers",
+        "acedia_ui::runtime_tests::the_capture_switch_runs_the_recording_proxy_of_the_runtime",
+        "acedia_ui::runtime_tests::reviewing_requests_does_not_probe_saved_addresses_or_issue_credentials",
+        "acedia_ui::host::selection_tests::an_embedder_switch_after_queueing_cannot_retarget_a_control",
+        "acedia_ui::host::selection_tests::pause_click_never_moves_to_another_running_task",
+        "acedia_ui::host::selection_tests::resume_click_never_moves_to_another_paused_task",
+        "acedia_ui::host::selection_tests::rune_disables_invalid_phases_and_missing_selection_without_falling_back",
+        "acedia_ui::host::selection_tests::start_click_never_moves_to_another_ready_task",
+        "acedia_ui::host::selection_tests::task_buttons_distinguish_owners_and_persist_only_the_clicked_row",
+        "acedia_ui::host::selection_tests::a_queued_finding_export_cannot_follow_a_switch_or_a_replacement_with_the_same_version",
+        "acedia_ui::host::selection_tests::finding_click_exports_one_full_record_and_keeps_body_and_claims_out_of_desktop_state",
+        "acedia_ui::host::selection_tests::the_desktop_engine_advances_a_started_task_until_it_is_stopped",
+        "acedia_ui::host::selection_tests::a_new_task_keeps_the_company_and_targets_that_were_typed",
+        "acedia_ui::host::selection_tests::an_intent_form_does_not_follow_the_selection_or_survive_switching_back",
+        "acedia_ui::host::selection_tests::a_new_task_changes_selection_before_the_rest_of_the_batch_runs",
+        "acedia_ui::host::selection_tests::a_refused_task_form_keeps_its_text_and_shows_the_reason",
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set"
+      ],
+      "remaining": "the native desktop queues task-specific actions and shows local runtime errors. switching tasks cancels unprocessed clicks. refreshing a review only shows locally owned listeners and does not issue a token. bearer api access, sse clients, jwt auth and logout are missing. new task opens a form for the title, company and authorized targets instead of creating an empty draft. add intent opens a form whose text the worker receives. starting a task turns on a session engine that advances running tasks in the background and refreshes the panels. there is still no json api, remote authentication or sse"
+    },
+    {
+      "id": "U132",
+      "upstream": "web/src/lib/navigation.ts`, `web/src/hooks/use-record-history.ts",
+      "behavior": "Back/forward restorable UI selection without storing sensitive payloads in URL/storage.",
+      "invariants": "Only explicit navigation pushes history; rendering/polling never does; selected exchange/command/record, `c`, `tab`, `path`, `view` retained; max100 visited record payloads in memory, reload requires record present in loaded list.",
+      "integrations": "Traffic, findings, chat, tasks, workspace.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_ui::host::selection_tests::links_open_the_moved_panel_and_a_new_task_finds_its_panel",
+        "acedia_ui::host::selection_tests::traffic_is_task_local_and_only_refreshes_public_metadata_on_demand",
+        "acedia_ui::host::selection_tests::a_queued_finding_export_cannot_follow_a_switch_or_a_replacement_with_the_same_version",
+        "acedia_ui::host::selection_tests::finding_ids_distinguish_identical_titles_and_desktop_save_preserves_the_hidden_fields",
+        "acedia_ui::tests::report_freshness_is_task_local_and_never_renders_the_body_or_claims"
+      ],
+      "remaining": "panel links follow a moved panel. a clicked exchange id survives a refresh only if still present in the selected task list. exchange contents and selection are not saved to layout. no back or forward navigation, tab restoration or bounded visited-record history. the desktop keeps finding selection tokens and freshness, not report text or quotes, and does not store them in the layout"
+    },
+    {
+      "id": "U133",
+      "upstream": "web/src/components/transcript.tsx`, `web/src/components/approval-execution-focus.tsx",
+      "behavior": "Activity display and approval-to-exact-execution navigation.",
+      "invariants": "Coalesced text/thinking/tool usage/error/approval cards; approval focus can find execution before approval time and open corresponding task/conversation.",
+      "integrations": "Chat and task sessions, approval records.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_ui::runtime_tests::desktop_pages_local_receipts_only_for_the_visible_task",
+        "acedia_ui::tests::receipt_controls_and_log_filters_never_render_another_tasks_rows",
+        "acedia_ui::host::selection_tests::startup_does_not_copy_global_payloads_or_a_fixture_transcript_into_live_views",
+        "acedia_agent::engine::tests::the_main_agent_answers_with_tools_and_steers_without_widening_the_task",
+        "acedia_agent::engine::tests::an_idle_task_is_answered_from_its_recorded_state_without_tools",
+        "acedia_runtime::tests::desk::a_conversation_is_stored_with_the_task_and_survives_a_restart",
+        "acedia_ui::host::selection_tests::the_chat_panel_holds_a_real_conversation_on_the_engine_thread"
+      ],
+      "remaining": "rune shows task-filtered receipt summaries and workspace logs. the controls page local history manually. fixture messages are absent from live chat. no live transcript, coalescing, approval-to-execution focus or conversation navigation exists. the chat panel shows the stored conversation of the selected task with a write form. there is no transcript of planner and worker turns, streaming text or approval-to-execution navigation"
+    },
+    {
+      "id": "U134",
+      "upstream": "web/src/components/exploration-graph.tsx",
+      "behavior": "Interactive lineage and digest-aware graph canvas.",
+      "invariants": "Longest-path layering with cycle-safe DFS+barycenter, preserves dragged positions across polling; active digest folds members and rewires/dedups edges, covers edges structural and hidden; detail drawer can open original folded nodes.",
+      "integrations": "Task graph, finding lineage, React Flow.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U135",
+      "upstream": "web/src/components/side-question-workspace.tsx`, `sidequestion/*",
+      "behavior": "Side Q&A history UI and independent model context service.",
+      "invariants": "`/btw`, desktop resizable sidebar/mobile drawer, streaming follow-up/stop/clear; one running/parent and4 global,120s; no tool execution or main failover; snapshot actual provider/messages deep copied; no auto replay on restart.",
+      "integrations": "`side_question_sessions/requests`, provider and SSE.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::engine::tests::the_main_agent_answers_with_tools_and_steers_without_widening_the_task",
+        "acedia_agent::engine::tests::an_idle_task_is_answered_from_its_recorded_state_without_tools",
+        "acedia_runtime::tests::desk::a_conversation_is_stored_with_the_task_and_survives_a_restart",
+        "acedia_ui::host::selection_tests::the_chat_panel_holds_a_real_conversation_on_the_engine_thread"
+      ]
+    },
+    {
+      "id": "U136",
+      "upstream": "web/src/components/approval-records.tsx",
+      "behavior": "Global/task approval listing, filtering, history and batch decisions.",
+      "invariants": "Pending/history filters, expandable exact tool/risk/context, allow/deny/batch, locate originating run, failed batch item reporting; revision guards decisions.",
+      "integrations": "Approvals page and task Interception tab.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": [
+        "approvals::cli_reviews_only_the_named_request_and_reports_committed_decisions",
+        "acedia_ui::tests::approval_controls_bind_exact_requests_hide_private_input_and_separate_history",
+        "acedia_ui::tests::missing_or_replaced_holds_are_read_only_in_the_review_panel",
+        "acedia_ui::runtime_tests::a_stale_click_never_moves_to_an_identical_pending_request",
+        "acedia_ui::runtime_tests::stale_desktop_refresh_withdraws_buttons_after_a_competing_write",
+        "acedia_ui::runtime_tests::narrow_desktop_edits_keep_newer_work_and_reject_a_switched_task",
+        "acedia_ui::host::selection_tests::a_refused_export_does_not_restore_superseded_approval_controls",
+        "acedia_ui::host::selection_tests::a_refused_save_withdraws_stale_controls_and_preserves_the_other_decision",
+        "acedia_runtime::tests::desk::a_waiting_direction_without_a_request_can_be_cancelled_and_lets_the_task_settle",
+        "acedia_runtime::tests::desk::a_direction_waiting_on_an_answerable_request_is_answered_in_review",
+        "acedia_ui::host::selection_tests::an_unanswerable_waiting_direction_is_listed_for_review_and_can_be_cancelled"
+      ],
+      "remaining": "the cli lists all tasks or one task. rune shows pending requests and read-only history for the selected task. decisions are per request. no global rune view, expandable execution context, run navigation, batch results or desktop text answers. conflicting saves and exports withdraw stale review controls; reopening is still manual"
+    },
+    {
+      "id": "U137",
+      "upstream": "web/src/components/agent-editor.tsx",
+      "behavior": "Full built-in/custom agent configuration editor.",
+      "invariants": "Prompt view/edit/diff/version rollback, turns/run seconds/model, interactive shell, wrapup/timeout-wrapup text/turns, MCP/skill visibility, tool binding, trigger schedules and finding triggers.",
+      "integrations": "Agents list/detail, chat agent selection.",
+      "acedia": "crates/acedia-ui/src/panels.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U138",
+      "upstream": "build.sh`, `dev.sh`, `start.sh`, `start.bat`, `install.sh`, `update.sh`, `reset-password.sh",
+      "behavior": "Build/dev/start/install/update/recovery entry points.",
+      "invariants": "Build static frontend then `embedui`, cross-target flags and zip packaging; development backend+frontend+traffic proxy separately. `start.sh` supervises/relaunches and forwards termination. Installer supports Docker/local with preflight and Podman socket warning.",
+      "integrations": "Operator CLI and release assets.",
+      "acedia": "scripts/build.sh",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U139",
+      "upstream": "scripts/verify.sh`, `scripts/backup.sh`, `scripts/rotate-secrets.sh`, `scripts/rotate-secrets main in cmd/artex",
+      "behavior": "CI reproduction, backups and atomic key rotation.",
+      "invariants": "Backup Postgres with optional data and retention; rotate reads old/new key, reseals every registered secret in one DB transaction and bumps password version before atomic key replacement; keys0600 dirs0700 and fsync.",
+      "integrations": "`docs/OPS.md`, recovery workflows.",
+      "acedia": "crates/acedia-cli/src/main.rs",
+      "state": "in_progress",
+      "verification": [
+        "acedia_runtime::tests::capture_serves_only_started_authorized_tasks",
+        "acedia_runtime::tests::har_import_and_export_go_through_the_sealed_traffic_book",
+        "acedia_runtime::tests::intercept_rules_persist_and_reload",
+        "acedia_runtime::tests::rewrite_rules_are_validated_before_they_apply_and_survive_a_restart",
+        "acedia_runtime::tests::step_runs_planner_and_worker_then_persists_their_traces",
+        "acedia_runtime::tests::the_socks5_listener_serves_started_tasks_and_records_streams",
+        "acedia_runtime::tests::udp_associate_is_opt_in_persists_and_records_datagrams",
+        "identity::tests::credential_and_field_differences_are_named_without_their_values",
+        "local_lab::websocket_and_sse_streams_are_recorded_through_the_proxy",
+        "evidence::offline_check_uses_only_existing_keys_and_sealed_storage",
+        "acedia_core::guard::tests::offline_key_reader_never_creates_follows_or_chmods",
+        "acedia_core::guard::tests::malformed_sealed_nonce_is_an_error_not_a_panic"
+      ],
+      "remaining": "the cli can check a local evidence store or explicitly collect expired unindexed files without opening sqlite or providers. the build checks run offline. automated backups, retention and atomic secret rotation remain unimplemented"
+    },
+    {
+      "id": "U140",
+      "upstream": "scripts/assessment_waf_check.py`, `scripts/posture_check.py`, `scripts/xbow_bench.py`, `scripts/benchmark/*",
+      "behavior": "Offline WAF/run-record correlation and benchmark harnesses.",
+      "invariants": "WAF/run-record correlation requires source+scope+time+activity; no authorization inference from UA alone. XBOW/bench use controlled benchmark configuration, not core runtime.",
+      "integrations": "`docs/scanner-user-agent.md`, `docs/XBOW_BENCHMARK.md`.",
+      "acedia": "scripts/verify.sh",
+      "state": "planned",
+      "verification": []
+    },
+    {
+      "id": "U141",
+      "upstream": "skills/*/SKILL.md` (14 directories)",
+      "behavior": "Bundled security methodology loaded by `Skill` based on agent visibility.",
+      "invariants": "Names: `api-recon`, `api-security`, `bbot-recon`, `codeaudit`, `edr-bypass-re`, `finding-evidence`, `ghidra`, `gsc-sast`, `nuclei-scan`, `patch-diff`, `playwright-cli`, `rea`, `scopesentry`, `third-party-code-review`. Content includes phase gates, offline ingestion, proof discipline and dynamic MCP binding declarations.",
+      "integrations": "`ARTEX_SKILL_DIR`, DB skill usage/visibility, optional MCP unlock.",
+      "acedia": "crates/acedia-integrations/src/skills.rs",
+      "state": "in_progress",
+      "verification": []
+    },
+    {
+      "id": "U142",
+      "upstream": "wordlists/*",
+      "behavior": "Curated offline ffuf lists and opt-in hash-pinned community downloads.",
+      "invariants": "`common`391, `api`964, `subdomains`453, `params`949=2,757 curated entries. Community merges preserve case and first occurrence, verify pinned hashes and stage atomically; not shipped by default.",
+      "integrations": "`/opt/wordlists` image, local `./wordlists`, discovery skill.",
+      "acedia": "assets/wordlists/README.md",
+      "state": "planned",
+      "verification": []
+    }
+  ],
+  "additions": [
+    {
+      "id": "A001",
+      "name": "operator task form",
+      "acedia": "crates/acedia-ui/src/forms.rs",
+      "behavior": "a task is created with a title, a company, authorized host rules and an optional objective that becomes its first goal. exact host rules become company assets and the task starts ready with a bounded budget",
+      "verification": [
+        "acedia_runtime::tests::desk::a_new_task_carries_its_objective_targets_and_authorization",
+        "acedia_runtime::tests::desk::a_task_without_a_real_host_target_is_refused_and_nothing_is_stored",
+        "acedia_ui::host::selection_tests::a_new_task_keeps_the_company_and_targets_that_were_typed"
+      ]
+    },
+    {
+      "id": "A002",
+      "name": "operator intent and scope forms",
+      "acedia": "crates/acedia-ui/src/forms.rs",
+      "behavior": "an operator direction keeps its summary and details and reaches the worker as its task. allow and deny rules can be added to a task and an exact rule removed. an open direction can be paused, resumed and cancelled",
+      "verification": [
+        "acedia_runtime::tests::desk::an_operator_intent_keeps_its_text_and_reaches_the_worker",
+        "acedia_runtime::tests::desk::an_operator_allow_rule_extends_one_task_only",
+        "acedia_ui::host::selection_tests::an_intent_form_does_not_follow_the_selection_or_survive_switching_back",
+        "acedia_runtime::tests::desk::a_deny_rule_can_be_added_and_a_rule_removed_for_a_running_task",
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set",
+        "acedia_runtime::tests::desk::an_operator_can_hold_back_resume_or_cancel_a_direction",
+        "acedia_ui::host::selection_tests::an_operator_can_pause_resume_and_cancel_a_direction"
+      ]
+    },
+    {
+      "id": "A003",
+      "name": "session engine",
+      "acedia": "crates/acedia-runtime/src/engine_loop.rs",
+      "behavior": "a background loop steps every running task until the operator stops it. an idle or failing task is left alone with a reason. the switch is never restored on open",
+      "verification": [
+        "acedia_runtime::tests::desk::the_engine_loop_advances_a_running_task_and_leaves_an_idle_one_alone",
+        "acedia_runtime::tests::desk::the_engine_loop_reports_a_failing_task_and_stops_stepping_it",
+        "acedia_ui::host::selection_tests::the_desktop_engine_advances_a_started_task_until_it_is_stopped"
+      ]
+    },
+    {
+      "id": "A004",
+      "name": "nuclei stage",
+      "acedia": "crates/acedia-agent/src/runtime/nuclei.rs",
+      "behavior": "one bounded scan of explicitly allowed targets through the task recording proxy. matches enter the shared scope-checked ingest as third-party intelligence. a one-day memo skips targets a completed scan already covered with the same selection, and a clean target leaves the untested list",
+      "verification": [
+        "acedia_agent::runtime::tests::nuclei::nuclei_scan_passes_only_explicitly_allowed_targets_to_the_scanner",
+        "acedia_agent::runtime::tests::nuclei::a_clean_scan_covers_its_targets_and_is_not_repeated_for_a_day"
+      ],
+      "limit": "observed only with a local stand-in program. a real nuclei installation and a real target were not used"
+    },
+    {
+      "id": "A005",
+      "name": "execution backend and nuclei settings",
+      "acedia": "crates/acedia-runtime/src/lib.rs",
+      "behavior": "agent commands run only after the operator selects the local development backend. the nuclei program and templates are named by the operator and never downloaded",
+      "verification": [
+        "acedia_runtime::tests::desk::execution_and_nuclei_settings_are_explicit_audited_and_reloaded",
+        "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings"
+      ],
+      "limit": "the local development backend is not a sandbox"
+    },
+    {
+      "id": "A006",
+      "name": "budget control and closing round",
+      "acedia": "crates/acedia-agent/src/engine.rs",
+      "behavior": "a task always has a bounded budget that the operator sets at creation or later. at the reserve the engine runs one closing round that only records, then settles the task",
+      "verification": [
+        "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
+        "acedia_agent::engine::tests::a_failed_wrap_up_call_still_settles_the_task",
+        "acedia_runtime::tests::desk::a_budget_is_bounded_and_changes_only_for_a_reviewed_task",
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set"
+      ],
+      "limit": "observed with a mock provider only. there is no endgame settlement or outcome"
+    },
+    {
+      "id": "A007",
+      "name": "profile editing and task model chain",
+      "acedia": "crates/acedia-runtime/src/profiles.rs",
+      "behavior": "a saved profile can be edited in place and removed when no task names it. an ordered chain with optional rotation is bound to one task through a review",
+      "verification": [
+        "acedia_runtime::tests::desk::a_profile_can_be_edited_or_removed_and_a_chain_bound_to_one_task",
+        "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
+        "acedia_ui::host::selection_tests::a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task"
+      ],
+      "limit": "a key is shown only as the name of its environment variable or vault entry"
+    }
+  ]
+}

@@ -1,0 +1,337 @@
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub provider: ProviderKind,
+    pub model: String,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_ref: Option<SecretRef>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, SecretRef>,
+    #[serde(default)]
+    pub pricing: Pricing,
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+}
+
+fn default_timeout() -> u64 {
+    120_000
+}
+
+impl Profile {
+    pub fn openai(id: &str, model: &str, base_url: &str, api_key_env: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            provider: ProviderKind::OpenAi,
+            model: model.to_owned(),
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            api_key_ref: Some(SecretRef::Environment(api_key_env.to_owned())),
+            headers: BTreeMap::new(),
+            pricing: Pricing::default(),
+            timeout_ms: default_timeout(),
+        }
+    }
+
+    pub fn ollama(id: &str, model: &str, base_url: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            provider: ProviderKind::Ollama,
+            model: model.to_owned(),
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            api_key_ref: None,
+            headers: BTreeMap::new(),
+            pricing: Pricing::default(),
+            timeout_ms: default_timeout(),
+        }
+    }
+
+    pub fn lore() -> Self {
+        Self::openai(
+            "lore",
+            "deepseek-v4.1-flash-1017",
+            "https://ru.mycode88.online/v1",
+            "LORE_API_KEY",
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", content = "name", rename_all = "snake_case")]
+pub enum SecretRef {
+    Environment(String),
+    Vault(String),
+}
+
+impl SecretRef {
+    pub fn parse(reference: &str) -> Result<Self, LlmError> {
+        if let Some(name) = reference.strip_prefix("env:") {
+            if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return Err(LlmError::Configuration(
+                    "invalid environment key reference".into(),
+                ));
+            }
+            return Ok(Self::Environment(name.to_owned()));
+        }
+        if let Some(name) = reference.strip_prefix("vault:") {
+            if name.is_empty() {
+                return Err(LlmError::Configuration("empty vault key reference".into()));
+            }
+            return Ok(Self::Vault(name.to_owned()));
+        }
+        Err(LlmError::Configuration(
+            "credentials must use an env:name or vault:name reference, never an inline key".into(),
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    OpenAi,
+    OpenAiResponses,
+    Anthropic,
+    Ollama,
+    BedrockGateway,
+}
+
+impl ProviderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai compatible",
+            Self::OpenAiResponses => "openai responses",
+            Self::Anthropic => "anthropic",
+            Self::Ollama => "ollama",
+            Self::BedrockGateway => "bedrock gateway",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pricing {
+    pub input_per_million: f64,
+    pub cached_input_per_million: f64,
+    pub output_per_million: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+}
+
+impl Message {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::new(Role::System, content)
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self::new(Role::User, content)
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self::new(Role::Assistant, content)
+    }
+
+    pub fn tool(
+        call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: Role::Tool,
+            content: content.into(),
+            name: Some(name.into()),
+            tool_call_id: Some(call_id.into()),
+            tool_calls: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompletionRequest {
+    pub model: Option<String>,
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub tools: Vec<ToolSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<serde_json::Value>,
+    #[serde(default)]
+    pub cache_affinity: Option<String>,
+}
+
+impl CompletionRequest {
+    pub fn text(messages: Vec<Message>) -> Self {
+        Self {
+            model: None,
+            messages,
+            tools: Vec::new(),
+            max_tokens: Some(4096),
+            temperature: None,
+            response_format: None,
+            cache_affinity: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub turns: u64,
+}
+
+impl Usage {
+    pub fn total(self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Completion {
+    pub content: String,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCall>,
+    pub usage: Usage,
+    pub model: String,
+    pub provider_response: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    pub chain_id: String,
+    pub task_id: Option<Uuid>,
+    pub intent_id: Option<Uuid>,
+    pub session_id: Option<Uuid>,
+    pub role: String,
+    pub rotate: bool,
+}
+
+impl Assignment {
+    pub fn for_intent(chain_id: &str, task_id: Uuid, intent_id: Uuid) -> Self {
+        Self {
+            chain_id: chain_id.to_owned(),
+            task_id: Some(task_id),
+            intent_id: Some(intent_id),
+            session_id: None,
+            role: "worker".into(),
+            rotate: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallRecord {
+    pub id: Uuid,
+    pub chain_id: String,
+    pub task_id: Option<Uuid>,
+    pub session_id: Option<Uuid>,
+    pub intent_id: Option<Uuid>,
+    pub role: String,
+    pub profile_id: String,
+    pub model: String,
+    pub started_at: i64,
+    pub duration_ms: u64,
+    pub success: bool,
+    pub attempt: u32,
+    pub error: Option<String>,
+    pub usage: Usage,
+    pub cost: f64,
+    #[serde(default)]
+    pub raw_wire: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum LlmError {
+    #[error("llm configuration error: {0}")]
+    Configuration(String),
+    #[error("credential reference could not be resolved: {0}")]
+    Credential(String),
+    #[error("provider transport failed: {0}")]
+    Transport(String),
+    #[error("provider returned http {status}: {message}")]
+    Http { status: u16, message: String },
+    #[error("provider response could not be decoded: {0}")]
+    Decode(String),
+    #[error("no configured llm profile is available")]
+    PoolEmpty,
+    #[error("all candidate profiles failed")]
+    PoolExhausted,
+}
+
+impl LlmError {
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Transport(_) => true,
+            Self::Http { status, .. } => *status == 429 || *status >= 500,
+            _ => false,
+        }
+    }
+}

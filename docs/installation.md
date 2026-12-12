@@ -1,0 +1,247 @@
+# build, install, and screenshot contracts
+
+this source build targets x86_64 linux. use a trusted checkout, a working graphical session with graphics drivers, bash, git, gnu coreutils, python 3 for the inventory check and nix with flakes and the nix command enabled. the [flake](<../flake.nix>) supplies the compiler and window libraries. use the default cargo target directory. stop acedia and check the destinations under `~/.local` before replacing a previous installation. run as the user who will use the desktop, without sudo.
+
+with nix inputs and native cargo dependencies already cached, run this from the checkout:
+
+```sh
+./scripts/install.sh
+```
+
+if a dependency is missing, the installer stops. on a machine allowed to download the locked build inputs, `nix develop --command cargo fetch --locked --target x86_64-unknown-linux-gnu` prepares the native cache. that step can contact nix sources, the cargo registry and git hosts. only the cached path has been tested here. for a memory-constrained build try `CARGO_BUILD_JOBS=1 RAYON_NUM_THREADS=2 ./scripts/install.sh`.
+
+for just the tests, use `nix --offline develop --command cargo test --locked --offline --workspace`. [verification](<../scripts/verify.sh>) also runs formatting, strict clippy, inventory checks and both builds offline. debug and release must render byte-identical dark, light, findings, reports, models, profile, assets, approvals, logs, minimized, task form and intent form scenes. [archive checks](<../scripts/check-export.sh>) compare the standalone verifier and the desktop command on five synthetic archives. verification records the sha-256 hashes of all three release executables.
+
+`./scripts/install.sh` runs verification and installs those same binaries without rebuilding. it also installs the desktop entry, icon and graphics launcher. the installed checks use a temporary home and model configuration, compare the launcher's default snapshot to the verified dark scene, then record and check [the release and installed hashes](<../results/installation-hashes.txt>).
+
+## before opening an existing home
+
+back up the whole application home while acedia is stopped. keep the database, captures, evidence and original master key together in a protected backup. **a normal database open upgrades the schema to version 3 before a workspace is saved.** even a task listing can do this. earlier builds reject the new schema. to go back, restore the complete pre-upgrade backup with the previous build. never replace a missing key.
+
+the next runtime save converts a readable legacy workspace to a sealed document. the upgrade assigns cursors to older tool events in sqlite insertion order without renumbering duplicate sequences. it does not erase plaintext from old pages, backups or legacy traces.
+
+**keep the backup even if you already use schema 3.** the first stored finding report update, including an explicit clear, writes the authenticated `sealed:workspace:v2` format. the previous schema-3 build refuses that workspace with a protection error even with the correct key. clearing the text does not make it compatible again. check the binary version before diagnosing a lost key. do not edit the marker or try to downgrade in place. exporting an existing report does not by itself change the format.
+
+## adding a model profile
+
+open workspace 3 and choose **models → add profile**. select the format, enter a unique lowercase id, the exact model id and the base url. for a local ollama service the usual base is `http://127.0.0.1:11434`. use https outside loopback. enter the base only: the transport appends `/api/chat`, `/chat/completions`, `/responses` or `/v1/messages` according to the format. keep credentials out of the url, including the path.
+
+leave the masked field blank for a keyless provider. otherwise enter a reference such as `env:MY_MODEL_KEY`, never the key itself. the environment variable must be available to the desktop process when the provider is used. **save profile** stores the reference and profile settings in local sqlite, not in the separate `acedia-llm` configuration. profile metadata is plaintext. `acedia llm list` reads the same application home. adding a profile does not bind it to a task or select a default.
+
+**edit** reopens the form on a saved profile with its id, model, base url and key reference. the id cannot change, because tasks name a profile by it. saving replaces only the profile the form was opened on: if another process changed it in the meantime, the edit is refused and the form stays open. **remove** deletes a profile that no task names. a profile in a task's chain stays until you remove it from that chain.
+
+the engine reports a missing model instead of guessing one when a task has no profile. to choose one, open the **agents** panel with the task selected. **add to chain** offers every saved profile the task does not name yet. each profile in the chain has a **remove** button, and **rotation on** or **off** decides whether each intent starts at the next profile or the chain is tried in order until one answers. the chain is tried from the first entry. **up** and **down** move a profile one step. each entry also shows its recorded health: a profile that failed three times running is skipped for thirty seconds before it is tried again, and a profile that has not been called says so. the same commands exist in the cli: `acedia task models <task-id> --profile <id> --profile <other-id> [--rotate]`, with no `--profile` to unassign, and `acedia llm remove <id>`.
+
+**check settings offline** compares the saved profiles with this session and applies the desktop form's validation rules. it never checks a credential or calls a provider. if another process changed the profiles, reopen the desktop. cancel or escape discards the form.
+
+## creating a task with its targets
+
+**new task** opens the [task form](<../results/ui_snapshots/taskform.png>) in the tasks panel. enter a title, the company or owner of the targets, and one authorized host per line. a rule is a host: `example.com`, `*.example.com`, an ip address or `cidr:network/prefix`. urls, ports, credentials and paths are refused because a scope rule is compared with a bare host. a rule that matches every host is refused in the form.
+
+an optional objective becomes the first goal of the task. the planner works towards it. select **targets are authorized** and choose **create task**. the [runtime](<../crates/acedia-runtime/src/edits.rs>) checks every rule again, stores the task as ready, and records each exact host rule as a company asset. wildcard and cidr rules name no single asset. the task receives the first saved model profile as its chain and a bounded default budget of 2,000,000 tokens and 4,000 turns. to choose a token budget, enter it in the optional field: one turn is allowed per 500 tokens. the accepted range is 100,000 to 2,000,000,000 tokens. a task always has a bounded budget, because zero would mean unlimited.
+
+the form stays open with its text when the runtime refuses, and shows the reason. escape closes it. a task created here makes no request until you start it and the engine runs.
+
+the same steps exist in the cli:
+
+```sh
+acedia task new --title "review the service" --company "example" \
+  --allow example.com --allow '*.example.com' --authorized \
+  --objective "prove what the service exposes"
+acedia task scope <task-id> --pattern 10.0.0.5
+```
+
+## adding a direction and running the engine
+
+**add intent** opens the [intent form](<../results/ui_snapshots/intentform.png>). the summary is one sentence and the details describe the target and the bounded action. the worker receives both as its task, so name the target inside them. an open intent with the same summary is refused; a finished one can be queued again. a finished direction can also be queued with `acedia task intent <task-id> --summary "..." --details "..."`.
+
+the exploration panel lists the open directions of the selected task, at most eight. **pause** holds one back: the engine does not claim it until you choose **resume**. **cancel** removes it for good. a direction a worker is already running cannot be paused from here, because the worker holds its claim. a direction that waits for your answer is handled under [reviewing operator requests](#reviewing-operator-requests). a refused action states its reason beside the buttons. `acedia task direction <task-id> <intent-id> --pause`, `--resume` or `--cancel` does the same.
+
+**add scope** in the assets panel adds one rule to the selected task. choose **allow** or **deny** first. an allow rule that would match every host is refused. a deny rule may match every host, which stops all work on the task.
+
+the tasks panel lists every rule of the selected task with a **remove** button. an allow rule is removed at once, which only narrows the task. removing a deny rule can widen it, so the first click only asks: choose **remove it** to confirm or **keep** to leave it. a change applies to the running recording proxy at once. `acedia task scope <task-id> --pattern <host> [--deny] [--remove]` does the same, and names both the rule and its decision when removing.
+
+the desktop engine advances every running task in the background: each step lets the planner open directions when work is missing, then one worker executes one intent with real tools. **starting** a task turns the engine on for this session. **run engine** and **stop engine** in the tasks panel switch it. the switch is never saved. a reopened desktop calls no model until you start a task or run the engine.
+
+the engine leaves a task alone and says why in the tasks panel after three rounds that added nothing, or after three failed steps such as a missing model profile. add a direction to continue an idle task. for a failing one, fix the cause, then stop and run the engine again. stopping does not wait for a step that is inside a model call. tool effects and the workspace still commit separately, as described in the [checkpoint](<checkpoint.md>).
+
+## writing to the main agent
+
+the **chat** panel of a live task holds the conversation between you and the main agent of the selected task. choose **write**, type a message and **send** it. sending turns the engine on when it is off, because the answer is produced on the engine's thread: the interface keeps responding while the model works. the message and its answer are stored with the task and survive a restart. the last 200 messages of a task are kept.
+
+the main agent answers from what the work recorded: the goals, the findings, the hypotheses and the worker traces. while the task runs it can also add a direction, hold one back, drop one or record a constraint you state. ask for that in plain words. a task that is not running is answered from its recorded state with no tool.
+
+**a conversation cannot change what the task is for.** the main agent cannot change the goals, widen the scope, contact a target, report a finding or prove a goal. it names the panel or command for that instead. if you want a new goal or a wider scope, use the exploration panel or the scope form.
+
+each exchange spends from the task budget and appears in the logs panel as one line with its turn and token count. the text of the exchange is not written to the activity log. a failed model call leaves your message stored and shows the failure beside the conversation. `acedia task chat <task-id> --text "..."` prints one answer.
+
+## changing the budget of a task
+
+**change budget** in the tasks panel opens a small form with the token and turn budget of the selected task. the spent part is kept. the accepted range is 100,000 to 2,000,000,000 tokens and 100 to 2,000,000 turns. a budget below that would end the task at once, because the engine holds a reserve for its closing round. `acedia task budget <task-id> --tokens <n> --turns <n>` does the same.
+
+a task also ends when every one of its goals is met. a goal is met by a verified finding that proves it. the engine then cancels the directions that are no longer needed and sets the phase to `done`. it waits for a worker that is still running and for an intent that waits for your answer. a task with no goal, or with a goal still open, keeps running. to continue a settled task, first give it a new goal. in the **exploration** panel, **add goal** takes one statement of at most 500 characters. the panel lists every goal of the selected task with its state. existing goals stay as they are.
+
+**reopen** then returns a done or timed-out task to ready, and **start** runs it again. reopening needs an open goal and enough budget left to start a worker. a task that ran out of budget must have its budget raised first. a goal alone does not reopen a task, and the tasks panel says which of the two is missing. the reason a task ended stays visible as its outcome until it is reopened. `acedia task goal <task-id> --text "..."` and `acedia task reopen <task-id>` do the same.
+
+when a task settles, the engine records an outcome: why it ended, how many goals are met and open, how many directions were done, failed or cancelled, how many findings and facts it produced and how many of the findings are verified, and the tokens and turns spent. the record is stored with the workspace and also written as a workspace event, so the logs panel carries it. the tasks panel shows the figures for a settled task. an exported task report has an **outcome** section with the latest settlement and the number of settlements the task has had; a task that was reopened and settled again shows its newest outcome and counts both.
+
+when the remaining budget reaches that reserve, the engine starts no further worker. the task gets one closing round in which the planner may only record facts and close or leave open hypotheses, and may not open a direction or report a finding. the task then settles with the phase `timeout`. a failed model call in that round still settles the task, and the round is not repeated. the closing round was observed with a mock provider only.
+
+## execution backend and nuclei
+
+agent commands never run until an operator selects a backend. in **settings**, **local development** lets agent commands run on this machine without a sandbox. a network command then reaches its targets only through the recording proxy of its task. **disabled** is the default and fails every command with a capability error. `acedia settings execution --local-development` and `acedia settings execution` select the same two states.
+
+acedia never downloads nuclei, its templates or an update. install them yourself, then choose **configure** in settings, or run:
+
+```sh
+acedia settings nuclei --program /absolute/path/to/nuclei --templates /absolute/path/to/nuclei-templates
+```
+
+both paths must exist. the agent tool `nuclei_scan` then scans the targets of a task when the execution backend, the nuclei paths and capture are all available. each missing one is named. it scans only targets that an allow rule of the task names and that no deny rule blocks. an undeclared host is reported as needing approval and is not scanned.
+
+one scan covers up to 64 targets in a single run. targets already covered by a completed scan with the same template selection within a day are skipped unless the agent asks for a rescan. a clean target leaves the untested list. the scan runs with dos and fuzz templates excluded, without an update check and without an out-of-band callback server. its requests pass through the recording proxy.
+
+a scanner match is third-party intelligence, never a finding. the output goes through the same scope-checked ingest as any other scanner file, so a match on a host outside the task is counted but not listed. an unreadable or oversized output covers nothing. the worker still has to prove a match with a recorded request before reporting it. the tool was tested only with a local stand-in program, not with a real nuclei installation or a real target.
+
+## counting citations in existing reports
+
+```sh
+acedia citations --nuclei report.jsonl --sarif report.sarif
+```
+
+supply either option or both. repeat an option for more files. use local regular files in a trusted directory. the command reads nuclei `template-id` and `info.classification.cve-id` (string or list), and sarif 2.1.0 `runs[].results[].ruleId`. it counts an exact cve-shaped id once per record, not once per host. repeated records count again. it ignores free text and reports how many records had no recognized citation. an empty count says nothing about whether a system is affected.
+
+limits: 32 files, 8 mib combined, 1 mib per nonblank jsonl line, 100,000 records and 10,000 distinct ids. unsupported or malformed input can fail the batch without printing partial counts. this is a field reader, not full schema validation. no database, provider, template or external lookup is involved.
+
+## selecting a task
+
+check the company and short task id when titles match. switching tasks cancels pending desktop clicks for the previous task, even if you immediately switch back, and closes an intent form opened for it. after a change to scope or configuration, review the current task before starting or resuming. the task form starts with the company of the selected task. its request carries the company and targets that were typed, so a later selection change does not retarget it.
+
+if the desktop says a pause was local only, the saved task may still be running. resolve the storage error and save before closing. if another process saved first, stop work and reopen the current workspace instead. a local pause cannot stop another running process. use one writer per home.
+
+[traffic](<../results/ui_snapshots/findings.png>) shows up to 200 recent exchanges for the selected task from this runtime. `refresh` reads the local capture book, not another process's updates. it keeps a clicked exchange selected only while that id is in the refreshed list. the panel hides urls, headers and bodies. `preview only` refers to the stored response, not the request. closing the panel or switching tasks clears its selection. the conversation in the [demo](<../results/ui_snapshots/dark.png>) is a fixture sample. a live task holds its own messages, as described under writing to the main agent.
+
+## exporting a task report
+
+select a task, open [reports](<../results/ui_snapshots/approvals.png>) and choose `export markdown`, or run:
+
+```sh
+acedia --home /path/to/copy task report "$task_id"
+```
+
+this is a normal runtime open. migration and receipt recovery can run. the task must have a current sealed workspace save. the export checks the saved report against the live runtime, not a cached panel. a newer save in the same runtime can supply new results. if the report changed without a save, check the task and save it first. if the revision changed in another process, reopen. exporting does not save the workspace.
+
+**the file is plaintext.** on unix, each export replaces `reports/<task-id>.md` under the application home. the directory is private (0700) and new files are owner-only (0600). use a path without symlinks or `..`, owned by your account and not writable by other users. a shared reports directory, a linked destination or a nonregular file blocks publication. if directory sync fails after replacement, check the file before relying on it. earlier copies under `tasks/<task-id>/findings.md` are not moved or erased.
+
+the findings section lists the highest severities first and counts entries marked `false_positive` instead of listing them. a machine assessment alone does not remove a finding. review the whole file, including activity text and verification notes, before sharing. it can contain sensitive text or markdown from the task. it does not recheck evidence or contain the original traffic attachments.
+
+each finding gets up to 8 kib of detailed markdown, measured in bytes after trimming outer whitespace. the cut respects utf-8 character boundaries. the renderer closes an unfinished code fence and marks shortened text. the warning above stale detail appears in both the task and individual reports.
+
+## exporting a single finding
+
+in [findings](<../results/ui_snapshots/reports.png>), check the task and the full `finding id` before choosing `export full markdown`. titles can repeat. the equivalent command takes the standalone finding id, **not** the exploration node id:
+
+```sh
+acedia --home /path/to/copy task report "$task_id" --finding "$finding_id"
+```
+
+the command prints the relative path, not the contents. `reports/finding-<finding-id>.md` is **plaintext** and follows the same save and replacement rules as a task report. it includes the finding's status and the complete trimmed report, even for an individual false positive. it excludes other findings, task activity and the separate list of report claims. the prose itself can still contain sensitive information. review it as untrusted text before sharing or opening it in a markdown viewer.
+
+the desktop checks the exact saved finding again when it handles your click. an edit can invalidate a pending export even when the evidence version stays the same. if this happens, review the new row before exporting again.
+
+### what the labels mean
+
+`triage` records the disposition. `assessment` records the machine's last check against stored evidence. `report` describes whether the text refers to the current evidence version. a current report can be unverified. a stale report can still contain matching quotes.
+
+for runtime integrators: `update_finding_report` takes the **node** id (`finding_node_id`) in its legacy `finding_id` argument. `get_finding_traffic` and `bind_finding_traffic` take the **standalone** id instead. a report write replaces the whole text and its claims. an empty string clears the text. omitted proof level and claims mean 0 and no claims, not a request to reuse the original observations.
+
+- supply the `evidence_version` you read. a conflict refuses the update without replacing the report. never guess a version. without a supplied version, an unbound version-zero finding stays current. with a positive evidence version, the runtime records `-1`, so nonempty text is stale immediately.
+- adding new evidence makes an earlier report stale. a duplicate binding changes neither version. unreadable proof leaves a saved report `not assessed`; it cannot retain an earlier verified assessment. replacing the report does not change triage.
+- the application saves the report and its assessment together, then records a separate tool receipt. after a storage error, check the saved version and [receipt status](<installation.md#reviewing-tool-activity>) before deciding what to do. a missing receipt is not a reason to repeat a write.
+
+## reviewing operator requests
+
+use one writer per home. unlike the offline activity reader, these commands open the application database, so migration and receipt recovery can run. list requests before deciding:
+
+```sh
+acedia --home /path/to/copy task approvals --task "$task_id" --pending
+acedia --home /path/to/copy task approvals --task "$task_id" --history
+```
+
+omit `--task` to include all tasks. each row shows the full request id, decision, request type, review text, task id and actor. history omits the text. the [rune panel](<../results/ui_snapshots/approvals.png>) shows one task, with separate pending and history views. refresh reads the live runtime, not another process's workspace. if you see a revision conflict, reopen and check history before deciding again.
+
+- `task approve "$request_id" --deny` denies a request. for an operator question, it cancels the matching waiting intent. a missing, duplicated or replaced hold is read-only. legacy questions without a claim generation cannot be settled here.
+- `task approve "$request_id" --answer 'use the saved fixture'` returns the waiting intent to the queue with that answer. `release intent` in rune returns it without an answer. the answer becomes part of the stored intent and can enter later model context. command-line arguments can also appear in shell history and process listings. never put a credential in an answer.
+- allowing a scope request adds the displayed exact host to the named scope in the same commit as the decision. company scope can affect new tasks, not the scope copied into existing tasks. a grant does not run or retry any action. check which scope you intend to change. commands, malformed hosts, legacy requests without an owner and other withheld inputs cannot be allowed. the question filter is not a general secret detector.
+
+requests stay pending until reviewed in the application. `operator` is a local actor label, not a remote login. the approval changes use schema 3 without another migration. do not alternate writers with a previous schema-3 build: it does not enforce the same history checks.
+
+### a direction that waits without a request
+
+a direction can wait for an answer when the request that held it can no longer be confirmed, for example after an older home was imported. such a direction is never run again and nothing is inferred for it. because a waiting direction keeps its task from settling, the approvals panel lists it under **pending** as a *waiting direction without a request*.
+
+choose **cancel direction** to end it. `acedia task direction <task-id> <intent-id> --cancel` does the same. a direction whose question can still be answered is not cancelled this way: the command and the button refuse it, and the question is answered in review as described above.
+
+## reviewing tool activity
+
+if a receipt could not be saved, stop and check what the tool already changed. a missing receipt does not mean the action failed. on a stopped copy with schema 3, read the summaries without opening the workspace, loading keys, running migrations or retrying pending writes:
+
+```sh
+acedia --home /path/to/copy activity "$task_id" --limit 40
+acedia --home /path/to/copy activity "$task_id" --before "$first_cursor"
+acedia --home /path/to/copy activity "$task_id" --after "$last_cursor" --worker planner
+```
+
+entries are in ascending publication order. `--before` and `--after` exclude the given positive cursor. `--before 0` selects the latest page. `has_more` refers to the direction requested. `--intent` and `--worker` can be combined. the default page is 40 entries; zero or a larger limit than 200 selects 200. use the cursor for catch-up, not the worker sequence: a recovered receipt can have a lower sequence but a newer cursor. this command is a read-only sqlite query, not an integrity check. sqlite may need access to its wal side files. the desktop activity panel shows the selected task's latest 20 receipts, newest first. use `older`, `newer` or `latest` to change the page.
+
+- `pending` counts receipts awaiting another publication attempt. opening the normal runtime attempts recovery for saved tasks. this republishes the sealed record and audit row, never the action. avoid repeatedly opening a damaged home: five failed recovery attempts quarantine the receipt. unreadable receipts are quarantined immediately.
+- `quarantined` counts retained records that cannot be replayed automatically. keep a protected copy for review. there is no quarantine repair command. pending or quarantined receipts prevent resume.
+- `held` stays true after successful recovery. compare the saved workspace, recorded effects and receipt history before explicitly resuming from a reopened runtime. use one writer per home. if a newer revision or hold exists, reopen rather than overwriting it.
+- if neither the receipt nor its recovery record could be saved, the runtime reports that it cannot confirm the action. if saving the workspace also failed, even the pause may not survive a restart. do not assume an empty page or a running phase is clearance to retry.
+
+## verifying a received findings archive
+
+use the original `md-zip` file. ask the sender for its sha-256 through a separate trusted channel. calculating the hash of the received file yourself gives a reference for later comparisons, but it does not tell you what the sender had.
+
+```sh
+acedia-evidence-verify findings.zip
+acedia-evidence-verify --sha256 "${sender_digest:?}" --require-bindings findings.zip
+acedia evidence verify --json --sha256 "${sender_digest:?}" findings.zip
+```
+
+both commands read the archive in place. neither extracts files, opens the application home or contacts a provider. the standalone executable needs no desktop, database, keys or model pool. it accepts the original single-dash flags too. a pin is 64 hexadecimal digits, optionally prefixed with `sha256:`. omitted or blank means `absent`. use a nonempty digest and check `pin` is `matched` if the handoff requires a pin.
+
+- `pass` means the present bindings passed the applicable checks. the verifier compares directory ids, manifest and snapshot ids, metadata identity, raw lengths and hashes, and the header and body of each exported http rendering. these renderings are not byte-exact wire captures. unknown binding fields are allowed. an unknown snapshot field skips identity recomputation for that binding only: check `identity_not_recomputed` even on success.
+- `no-bound-traffic` means no traffic was checked. it exits 0 like `pass`, or 3 with `--require-bindings`. a digest mismatch always fails, even for an archive containing only markdown.
+- `fail` and `refused` exit 1. a matching digest does not override a bad attachment. conversely a markdown edit can break the pin even when every attachment is consistent. invalid arguments, including malformed pins, exit 2 with diagnostics on stderr. results may identify members by name but omit headers and bodies. at most 100 reasons are shown; `failures_omitted` counts the rest.
+
+default limits are 1 gib for the archive (`--max-archive-bytes`), 20,000 members (`--max-entries`, at most 65,534), 4 mib per manifest (`--max-manifest-bytes`) and 4 gib expanded in total (`--max-expanded-bytes`). oversized manifests fail their binding. the other size limits refuse the archive. the reader accepts classic single-disk zip with stored or deflated members, not encrypted or zip64 archives. use a regular file, not a symlink. keep the file unchanged during verification.
+
+no result proves the capture authentic, the report current, the finding true or the export complete. this command checks received archives; it does not create one from the local store.
+
+## offline evidence checks
+
+```sh
+acedia --home /path/to/copy evidence check
+acedia --home /path/to/copy evidence collect
+```
+
+`check` reads the existing key, local index and snapshot files. it reports counts only, without starting the runtime, opening sqlite or contacting a provider. `records` counts indexed ids; `snapshots` counts distinct indexed blobs. `unindexed` and `staged` count files found before cleanup. `removed` is zero for a check.
+
+`collect` is optional and destructive. it validates the store first, then removes only unindexed snapshots and recognized staging files at least 24 hours old. it never removes indexed snapshots. keep a backup and do not collect from a partial restore: there is no independent check against workspace or archive references. neither command verifies an exported zip, an external hash pin or the truth of a finding.
+
+## rune tooling is required for optimized snapshots
+
+rune enables `--snap`, `--tree` and other tooling in debug builds automatically, but optimized builds require its `tooling` feature. without it, rune starts a normal window instead of taking a snapshot. the workspace dependency opts in explicitly; verification always renders from both debug and release executables.
+
+captures use `--at 1`, not an unsettled first frame. this lets rune propagate the actual drawable dimensions before it records the ui. passing all tests does not prove the installed gui will start, so `install.sh` also renders one image through the installed launcher.
+
+## fullscreen panel layout
+
+`crates/acedia-ui/src/layout.rs` is the source of truth for workspace tile ratios. all panels start locked, in fullscreen disposition. a lock persists in the ui layout and is recomputed after viewport changes or panel membership changes. drag, resize, maximize and grip handles exist only after selecting `float panels`; selecting `lock panels` restores the organized grid. `l` offers the keyboard equivalent. header minimization and super+alt+arrow workspace carry still work in either mode.
+
+## graphics libraries
+
+the release elf is `~/.local/libexec/acedia/acedia-bin`. the `acedia` launcher supplies the dynamic graphics-library path derived from the same `nix develop` environment used for verified renders. it does not execute any external service or read another harness's configuration. `acedia-llm` and `acedia-evidence-verify` are separate executables in `~/.local/bin`. neither needs graphics libraries.
+
+`ACEDIA_TRACE_UI=1` emits lifecycle stage names used to diagnose optimized snapshot and window startup. it is off by default.

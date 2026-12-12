@@ -1,0 +1,1924 @@
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use thiserror::Error;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+pub type Id = Uuid;
+
+pub fn now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPhase {
+    #[default]
+    Draft,
+    Ready,
+    Running,
+    Paused,
+    Settling,
+    Done,
+    Timeout,
+    Failed,
+    Archived,
+}
+
+impl TaskPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Settling => "settling",
+            Self::Done => "done",
+            Self::Timeout => "timeout",
+            Self::Failed => "failed",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeDecision {
+    Allow,
+    Deny,
+    Ask,
+}
+
+impl ScopeDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Ask => "ask",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRule {
+    pub pattern: String,
+    #[serde(default = "default_allow")]
+    pub decision: ScopeDecision,
+}
+
+fn default_allow() -> ScopeDecision {
+    ScopeDecision::Allow
+}
+
+impl ScopeRule {
+    pub fn allow(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            decision: ScopeDecision::Allow,
+        }
+    }
+
+    pub fn deny(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            decision: ScopeDecision::Deny,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Budget {
+    pub max_tokens: u64,
+    pub max_turns: u64,
+    pub used_tokens: u64,
+    pub used_turns: u64,
+}
+
+impl Budget {
+    pub fn reserve_tokens(&self) -> u64 {
+        (self.max_tokens / 20).max(20_000)
+    }
+
+    pub fn reserve_turns(&self) -> u64 {
+        2
+    }
+
+    pub fn remaining_tokens(&self) -> u64 {
+        if self.max_tokens == 0 {
+            u64::MAX
+        } else {
+            self.max_tokens.saturating_sub(self.used_tokens)
+        }
+    }
+
+    pub fn remaining_turns(&self) -> u64 {
+        if self.max_turns == 0 {
+            u64::MAX
+        } else {
+            self.max_turns.saturating_sub(self.used_turns)
+        }
+    }
+
+    pub fn limited(&self) -> bool {
+        self.max_tokens > 0 || self.max_turns > 0
+    }
+
+    pub fn inside_wrap_up(&self) -> bool {
+        self.limited()
+            && (self.remaining_tokens() <= self.reserve_tokens()
+                || self.remaining_turns() <= self.reserve_turns())
+    }
+
+    pub fn can_start_worker(&self, estimate_tokens: u64, estimate_turns: u64) -> bool {
+        !self.limited()
+            || (!self.inside_wrap_up()
+                && self.remaining_tokens() >= estimate_tokens
+                && self.remaining_turns() >= estimate_turns)
+    }
+
+    pub fn can_start_planner(&self, planner_tokens: u64, worker_tokens: u64) -> bool {
+        !self.limited()
+            || (!self.inside_wrap_up()
+                && self.remaining_tokens() >= planner_tokens.saturating_add(worker_tokens))
+    }
+
+    pub fn record(&mut self, tokens: u64, turns: u64) {
+        self.used_tokens = self.used_tokens.saturating_add(tokens);
+        self.used_turns = self.used_turns.saturating_add(turns);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: Id,
+    pub company_id: Id,
+    pub title: String,
+    pub phase: TaskPhase,
+    pub authorized: bool,
+    pub scope: Vec<ScopeRule>,
+    pub budget: Budget,
+    pub intent_budget: Budget,
+    pub target_gate: bool,
+    pub turbo: bool,
+    pub llm_profile_ids: Vec<String>,
+    pub llm_rotate: bool,
+    pub worker_count: u8,
+    pub category: String,
+    pub template_id: Option<Id>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub end_reason: Option<String>,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+}
+
+impl Task {
+    pub fn new(company_id: Id, title: impl Into<String>, scope: Vec<ScopeRule>) -> Self {
+        let stamp = now();
+        Self {
+            id: Uuid::new_v4(),
+            company_id,
+            title: title.into(),
+            phase: TaskPhase::Draft,
+            authorized: false,
+            target_gate: !scope.is_empty(),
+            scope,
+            budget: Budget::default(),
+            intent_budget: Budget {
+                max_tokens: 50_000,
+                max_turns: 10,
+                used_tokens: 0,
+                used_turns: 0,
+            },
+            turbo: false,
+            llm_profile_ids: Vec::new(),
+            llm_rotate: false,
+            worker_count: 1,
+            category: "pentest".into(),
+            template_id: None,
+            created_at: stamp,
+            updated_at: stamp,
+            end_reason: None,
+            constraints: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Company {
+    pub id: Id,
+    pub name: String,
+    pub scope: Vec<ScopeRule>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    RootDomain,
+    Subdomain,
+    Ip,
+    Service,
+    App,
+    Endpoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: Id,
+    pub company_id: Id,
+    pub kind: AssetKind,
+    pub value: String,
+    pub parent_id: Option<Id>,
+    pub dedupe_key: String,
+    pub attributes: BTreeMap<String, String>,
+}
+
+impl Asset {
+    pub fn new(
+        company_id: Id,
+        kind: AssetKind,
+        value: impl Into<String>,
+        parent_id: Option<Id>,
+    ) -> Self {
+        let normalized = value.into().trim().to_lowercase();
+        let dedupe_key = format!("{company_id}:{kind:?}:{}", normalized)
+            .to_lowercase()
+            .replace(' ', "");
+        Self {
+            id: Uuid::new_v4(),
+            company_id,
+            kind,
+            value: normalized,
+            parent_id,
+            dedupe_key,
+            attributes: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    Goal,
+    Intent,
+    Fact,
+    Finding,
+    Hint,
+    Digest,
+}
+
+impl NodeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Goal => "goal",
+            Self::Intent => "intent",
+            Self::Fact => "fact",
+            Self::Finding => "finding",
+            Self::Hint => "hint",
+            Self::Digest => "digest",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    #[default]
+    Open,
+    Queued,
+    Claimed,
+    Done,
+    Failed,
+    Cancelled,
+    Met,
+    Superseded,
+    Waiting,
+    /// an open direction the operator or the main agent holds back. it is
+    /// not claimed until it is resumed.
+    Paused,
+}
+
+impl NodeStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Queued => "queued",
+            Self::Claimed => "claimed",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Met => "met",
+            Self::Superseded => "superseded",
+            Self::Waiting => "waiting",
+            Self::Paused => "paused",
+        }
+    }
+
+    /// an intent that still counts as an open direction.
+    pub fn is_open_direction(self) -> bool {
+        matches!(self, Self::Open | Self::Queued | Self::Paused)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExplorationNode {
+    pub id: Id,
+    pub task_id: Id,
+    pub kind: NodeKind,
+    pub status: NodeStatus,
+    pub title: String,
+    pub body: String,
+    pub assignee: Option<String>,
+    pub llm_profile_id: Option<String>,
+    pub fence: u64,
+    pub claim_deadline: i64,
+    pub prerequisites: Vec<Id>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// final worker message for an executed intent; facts are graph nodes.
+    #[serde(default)]
+    pub output: Option<String>,
+    /// the hypothesis an intent tests, when it tests one.
+    #[serde(default)]
+    pub hypothesis_id: Option<Id>,
+    /// 0 (most urgent) to 10; claimed before lower-priority work.
+    #[serde(default = "default_priority")]
+    pub priority: u8,
+    /// unix time after which the intent may be claimed; 0 is immediately.
+    #[serde(default)]
+    pub not_before: i64,
+}
+
+fn default_priority() -> u8 {
+    5
+}
+
+impl ExplorationNode {
+    pub fn new(
+        task_id: Id,
+        kind: NodeKind,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        let stamp = now();
+        Self {
+            id: Uuid::new_v4(),
+            task_id,
+            kind,
+            status: NodeStatus::Open,
+            title: title.into(),
+            body: body.into(),
+            assignee: None,
+            llm_profile_id: None,
+            fence: 0,
+            claim_deadline: 0,
+            prerequisites: Vec::new(),
+            created_at: stamp,
+            updated_at: stamp,
+            output: None,
+            hypothesis_id: None,
+            priority: default_priority(),
+            not_before: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    Spawns,
+    DerivedFrom,
+    Yields,
+    Proves,
+    Covers,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplorationEdge {
+    pub from: Id,
+    pub to: Id,
+    pub kind: EdgeKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    #[default]
+    Draft,
+    Suspected,
+    Verified,
+    Fixed,
+    FalsePositive,
+    RetestFailed,
+}
+
+impl FindingStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Suspected => "suspected",
+            Self::Verified => "verified",
+            Self::Fixed => "fixed",
+            Self::FalsePositive => "false_positive",
+            Self::RetestFailed => "retest_failed",
+        }
+    }
+}
+
+/// machine assessment is distinct from the operator's disposition. older
+/// workspaces have no such assessment and must not implicitly gain one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    Verified,
+    Unverified,
+    Blocked,
+    #[default]
+    NotAssessed,
+    FalsePositive,
+}
+
+impl VerificationStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unverified => "unverified",
+            Self::Blocked => "blocked",
+            Self::NotAssessed => "not assessed",
+            Self::FalsePositive => "false positive",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub id: Id,
+    pub task_id: Id,
+    pub node_id: Id,
+    pub title: String,
+    pub class: String,
+    pub severity: Severity,
+    pub confidence: f32,
+    pub poe: u8,
+    pub status: FindingStatus,
+    #[serde(default)]
+    pub verification_status: VerificationStatus,
+    pub verification_note: String,
+    pub evidence_ids: Vec<Id>,
+    pub quotes: Vec<String>,
+    pub asset_ids: Vec<Id>,
+    pub original_evidence_preserved: bool,
+    /// increments once per change to the ordered set of bindings.
+    #[serde(default)]
+    pub evidence_version: u64,
+    #[serde(default)]
+    pub traffic: Vec<TrafficBinding>,
+    /// the reporter replaces this markdown, never the original observation.
+    #[serde(default)]
+    pub report: String,
+    /// -1 means the writer did not supply a version despite bound evidence.
+    #[serde(default)]
+    pub report_evidence_version: i64,
+    /// none predates the first report. an explicit empty set must not fall
+    /// back to the original quotes on subsequent verification or binding.
+    #[serde(default)]
+    pub report_quotes: Option<Vec<String>>,
+}
+
+impl Finding {
+    pub fn report_stale(&self) -> bool {
+        !self.report.is_empty()
+            && u64::try_from(self.report_evidence_version).ok() != Some(self.evidence_version)
+    }
+
+    pub fn verification_quotes(&self) -> &[String] {
+        match &self.report_quotes {
+            Some(quotes) => quotes,
+            None if self.report.is_empty() => &self.quotes,
+            None => &[],
+        }
+    }
+}
+
+/// one ordered, role-tagged binding between a finding and recorded traffic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficBinding {
+    pub exchange_id: Id,
+    pub evidence_id: Option<Id>,
+    pub role: TrafficRole,
+    pub note: String,
+    pub bound_by: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficRole {
+    Baseline,
+    Proof,
+    Verification,
+    #[default]
+    Supporting,
+}
+
+impl TrafficRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Proof => "proof",
+            Self::Verification => "verification",
+            Self::Supporting => "supporting",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Baseline,
+            Self::Proof,
+            Self::Verification,
+            Self::Supporting,
+        ]
+        .into_iter()
+        .find(|role| role.label() == value)
+    }
+}
+
+/// coverage ledger entry: positive, negative, ruled-out and follow-up test
+/// outcomes stay distinct; a missing reason is a visible gap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageEntry {
+    pub id: Id,
+    pub task_id: Id,
+    pub asset_id: Id,
+    pub node_id: Id,
+    pub outcome: CoverageOutcome,
+    pub reason: String,
+    pub evidence: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageOutcome {
+    Tested,
+    NoIssueFound,
+    RuledOut,
+    NotApplicable,
+    FollowUp,
+}
+
+impl CoverageOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tested => "tested",
+            Self::NoIssueFound => "no_issue_found",
+            Self::RuledOut => "ruled_out",
+            Self::NotApplicable => "not_applicable",
+            Self::FollowUp => "follow_up",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Tested,
+            Self::NoIssueFound,
+            Self::RuledOut,
+            Self::NotApplicable,
+            Self::FollowUp,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.label() == value)
+    }
+
+    /// outcomes that close a check only when the agent justifies them.
+    pub fn requires_reason(self) -> bool {
+        matches!(self, Self::RuledOut | Self::NotApplicable)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub id: Id,
+    pub task_id: Option<Id>,
+    pub at: i64,
+    pub actor: String,
+    pub event: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Pending,
+    Allowed,
+    Denied,
+    Timeout,
+}
+
+impl ApprovalDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalActor {
+    Human,
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: Id,
+    pub task_id: Id,
+    pub subject: String,
+    pub detail: String,
+    pub risk: u8,
+    pub decision: ApprovalDecision,
+    pub decided_by: Option<String>,
+    #[serde(default)]
+    pub actor_class: Option<ApprovalActor>,
+    #[serde(default)]
+    pub decided_at: Option<i64>,
+    pub created_at: i64,
+    /// the intent and claim generation held by an operator question.
+    #[serde(default)]
+    pub node_id: Option<Id>,
+    #[serde(default)]
+    pub node_fence: Option<u64>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub company_id: Option<Id>,
+    #[serde(default)]
+    pub scope_applied_at: Option<i64>,
+}
+
+/// opaque identity of the exact request reviewed, including the task, held
+/// intent and unabridged input. no untrusted text is carried by a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApprovalReview {
+    pub id: Id,
+    pub task_id: Id,
+    digest: [u8; 32],
+}
+
+impl Approval {
+    pub fn review(&self) -> ApprovalReview {
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(self).expect("approval contains only json scalars");
+        ApprovalReview {
+            id: self.id,
+            task_id: self.task_id,
+            digest: Sha256::digest(bytes).into(),
+        }
+    }
+
+    pub fn pending(task_id: Id, subject: &str, detail: &str, risk: u8) -> Self {
+        Self {
+            id: Id::new_v4(),
+            task_id,
+            subject: subject.into(),
+            detail: detail.into(),
+            risk,
+            decision: ApprovalDecision::Pending,
+            decided_by: None,
+            actor_class: None,
+            decided_at: None,
+            created_at: now(),
+            node_id: None,
+            node_fence: None,
+            target: None,
+            company_id: None,
+            scope_applied_at: None,
+        }
+    }
+
+    /// only a single, canonical, bounded host is reviewable as a grant.
+    /// free-form urls, ranges, patterns and ambiguous inputs must be refused,
+    /// never truncated to an authority or silently broadened.
+    pub fn scope_host(&self) -> Option<&str> {
+        let host = self.target.as_deref()?;
+        if !self
+            .detail
+            .strip_prefix(host)
+            .is_some_and(|s| s.starts_with(": "))
+        {
+            return None;
+        }
+        if !matches!(
+            self.subject.as_str(),
+            "network access" | "target" | "task scope" | "company scope"
+        ) || self.node_id.is_some()
+            || self.node_fence.is_some()
+            || self.company_id.is_none()
+        {
+            return None;
+        }
+        Self::exact_host(host).then_some(host)
+    }
+
+    pub fn exact_host(host: &str) -> bool {
+        if host.len() > 253 || host.is_empty() {
+            return false;
+        }
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            return ip.to_string() == host;
+        }
+        host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) && matches!(url::Host::parse(host), Ok(url::Host::Domain(domain)) if host == domain)
+    }
+
+    /// never forward an arbitrary stored subject, command or agent rationale
+    /// into a terminal, history panel, or accessibility label.
+    pub fn review_subject(&self) -> &'static str {
+        match self.subject.as_str() {
+            "task scope" => "task scope",
+            "company scope" => "company scope",
+            "network access" => "network access",
+            "target" => "target",
+            "operator question" => "operator question",
+            "bash" => "command",
+            _ => "other request",
+        }
+    }
+
+    pub fn review_actor(&self) -> &'static str {
+        match (self.actor_class, self.decided_by.as_deref()) {
+            (Some(ApprovalActor::Human), Some("operator")) => "operator",
+            (Some(ApprovalActor::System), Some("system")) => "system",
+            (None, Some("timeout")) => "legacy timeout",
+            (None, Some("turbo")) => "turbo",
+            (None, Some("operator")) => "operator",
+            _ if self.is_pending() => "pending",
+            _ => "unknown",
+        }
+    }
+
+    /// only show a single host or a bounded plain-language question. hide
+    /// opaque input as a whole; in particular never present a clipped action
+    /// as sufficient context for granting it.
+    pub fn review_text(&self) -> Option<&str> {
+        if self.target.is_some() {
+            return self.scope_host();
+        }
+        if self.subject != "operator question"
+            || self.node_id.is_none()
+            || self.node_fence.is_none()
+            || self.detail.trim().is_empty()
+            || self.detail.chars().count() > 512
+            || !self
+                .detail
+                .chars()
+                .all(|c| c.is_alphanumeric() || " ,.'?!-()".contains(c))
+        {
+            return None;
+        }
+        let lower = self.detail.to_lowercase();
+        if [
+            "password",
+            "passwd",
+            "bearer",
+            "api key",
+            "secret",
+            "token",
+            "cookie",
+            "credential",
+            "authorization",
+            "private key",
+            "sk-",
+        ]
+        .iter()
+        .any(|key| lower.contains(key))
+            || self.detail.split_whitespace().any(|part| part.len() > 40)
+        {
+            return None;
+        }
+        Some(&self.detail)
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.decision == ApprovalDecision::Pending
+            && self.decided_at.is_none()
+            && self.actor_class.is_none()
+            && self.decided_by.is_none()
+            && self.scope_applied_at.is_none()
+    }
+
+    /// a question that cannot be matched to a unique hold cannot even be
+    /// cancelled. other withheld requests can be denied, never granted.
+    pub fn can_review(&self, holds: &BTreeMap<Id, Id>) -> bool {
+        self.is_pending()
+            && match self.node_id {
+                Some(id) => holds.get(&id) == Some(&self.id),
+                None => self.subject != "operator question",
+            }
+    }
+
+    /// only the local operator can issue a human decision. the actor label is
+    /// not an authentication mechanism; there is no remote approval endpoint.
+    pub fn decide(&mut self, allow: bool, actor: &str) -> bool {
+        if actor != "operator" || !self.is_pending() {
+            return false;
+        }
+        self.decision = if allow {
+            ApprovalDecision::Allowed
+        } else {
+            ApprovalDecision::Denied
+        };
+        self.decided_by = Some(actor.into());
+        self.actor_class = Some(ApprovalActor::Human);
+        self.decided_at = Some(now());
+        true
+    }
+
+    pub fn expire(&mut self) -> bool {
+        if !self.is_pending() {
+            return false;
+        }
+        self.decision = ApprovalDecision::Timeout;
+        self.decided_by = Some("system".into());
+        self.actor_class = Some(ApprovalActor::System);
+        self.decided_at = Some(now());
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retest {
+    pub id: Id,
+    pub finding_id: Id,
+    pub result: String,
+    pub conditions: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ModelError {
+    #[error("task must explicitly be authorized before it can run")]
+    NotAuthorized,
+    #[error("task has no declared scope")]
+    EmptyScope,
+    #[error("unknown task: {0}")]
+    UnknownTask(Id),
+    #[error("unknown node: {0}")]
+    UnknownNode(Id),
+    #[error("unknown asset: {0}")]
+    UnknownAsset(Id),
+    #[error("task and node mismatch")]
+    TaskMismatch,
+    #[error("goal has no verified direct proof")]
+    MissingProof,
+    #[error("intent prerequisites are not satisfied")]
+    UnmetPrerequisite,
+    #[error("no unclaimed frontier intent remains")]
+    EmptyFrontier,
+    #[error("this intent is {0}, so that action does not apply")]
+    IntentState(&'static str),
+}
+
+/// one side of the conversation between the operator and the main agent
+/// of a task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub id: Id,
+    pub task_id: Id,
+    pub role: ConversationRole,
+    pub text: String,
+    pub at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationRole {
+    Operator,
+    Assistant,
+}
+
+impl ConversationRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Assistant => "main agent",
+        }
+    }
+}
+
+/// messages kept for one task. older ones are dropped when the limit is
+/// reached, so the sealed document cannot grow without bound.
+pub const CONVERSATION_LIMIT: usize = 200;
+
+/// the record a settled task leaves behind. it is stored with the workspace,
+/// so it survives a reopen and appears in an exported report. one task
+/// keeps every settlement it had, newest last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOutcome {
+    pub id: Id,
+    pub task_id: Id,
+    pub phase: TaskPhase,
+    pub reason: String,
+    pub goals_met: usize,
+    pub goals_open: usize,
+    pub directions_done: usize,
+    pub directions_failed: usize,
+    pub directions_cancelled: usize,
+    pub findings: usize,
+    pub findings_verified: usize,
+    pub facts: usize,
+    pub tokens: u64,
+    pub turns: u64,
+    pub at: i64,
+}
+
+impl TaskOutcome {
+    /// one line for an activity or a log. every figure is named.
+    pub fn summary(&self) -> String {
+        format!(
+            "{}. goals {} met, {} open. directions {} done, {} failed, {} cancelled. findings {} ({} verified). facts {}. spent {} tokens in {} turns",
+            self.reason,
+            self.goals_met,
+            self.goals_open,
+            self.directions_done,
+            self.directions_failed,
+            self.directions_cancelled,
+            self.findings,
+            self.findings_verified,
+            self.facts,
+            self.tokens,
+            self.turns
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub companies: BTreeMap<Id, Company>,
+    pub tasks: BTreeMap<Id, Task>,
+    pub assets: BTreeMap<Id, Asset>,
+    pub nodes: BTreeMap<Id, ExplorationNode>,
+    pub edges: Vec<ExplorationEdge>,
+    pub anchors: BTreeSet<(Id, Id)>,
+    pub findings: BTreeMap<Id, Finding>,
+    pub activities: Vec<Activity>,
+    pub approvals: BTreeMap<Id, Approval>,
+    pub retests: Vec<Retest>,
+    #[serde(default)]
+    pub coverage: BTreeMap<Id, CoverageEntry>,
+    #[serde(default)]
+    pub hypotheses: BTreeMap<Id, crate::hypothesis::Hypothesis>,
+    #[serde(default)]
+    pub objectives: BTreeMap<Id, crate::hypothesis::Subobjective>,
+    #[serde(default)]
+    pub outcomes: Vec<TaskOutcome>,
+    #[serde(default)]
+    pub conversation: Vec<ConversationMessage>,
+}
+
+/// A queued edit carries no titles or private scope data. A task may make
+/// progress while the operator adds an intent or requests a current report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskTarget {
+    pub id: Id,
+    identity: [u8; 32],
+}
+
+/// A replacement can keep the same evidence version. A queued export of a
+/// single finding binds the entire reviewed row, not just its id and version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindingTarget {
+    pub task: TaskTarget,
+    pub id: Id,
+    identity: [u8; 32],
+}
+
+impl FindingTarget {
+    pub fn filename(self) -> String {
+        format!("finding-{}.md", self.id)
+    }
+}
+
+/// Creating the first draft is also a selection: it must not start inheriting
+/// a company which appeared only after the click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftTarget {
+    pub task: Option<Id>,
+    pub company: Option<Id>,
+    identity: [u8; 32],
+}
+
+/// Start and resume additionally bind the configuration about to be activated.
+/// The event id distinguishes two pauses even with identical second timestamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskReview {
+    pub target: TaskTarget,
+    phase: TaskPhase,
+    transition: Option<Id>,
+    configuration: Option<[u8; 32]>,
+}
+
+fn selection_digest(value: impl Serialize) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &value).expect("task and company fields are json values");
+    hash.finalize().into()
+}
+
+impl Workspace {
+    /// adds one message to the conversation of a task and drops the oldest
+    /// messages of that task beyond the limit.
+    pub fn push_conversation(&mut self, task_id: Id, role: ConversationRole, text: &str) -> Id {
+        let message = ConversationMessage {
+            id: Id::new_v4(),
+            task_id,
+            role,
+            text: text.to_owned(),
+            at: now(),
+        };
+        let id = message.id;
+        self.conversation.push(message);
+        let mut kept = 0;
+        let mut dropped = Vec::new();
+        for message in self.conversation.iter().rev() {
+            if message.task_id == task_id {
+                kept += 1;
+                if kept > CONVERSATION_LIMIT {
+                    dropped.push(message.id);
+                }
+            }
+        }
+        self.conversation
+            .retain(|message| !dropped.contains(&message.id));
+        id
+    }
+
+    /// the conversation of one task, oldest first.
+    pub fn conversation_of(&self, task_id: Id) -> Vec<&ConversationMessage> {
+        self.conversation
+            .iter()
+            .filter(|message| message.task_id == task_id)
+            .collect()
+    }
+
+    /// the newest outcome a task settled with.
+    pub fn latest_outcome(&self, task: Id) -> Option<&TaskOutcome> {
+        self.outcomes
+            .iter()
+            .rev()
+            .find(|outcome| outcome.task_id == task)
+    }
+
+    pub fn task_target(&self, id: Id) -> Option<TaskTarget> {
+        let task = self.tasks.get(&id).filter(|t| t.id == id)?;
+        let company = self
+            .companies
+            .get(&task.company_id)
+            .filter(|c| c.id == task.company_id)?;
+        Some(TaskTarget {
+            id,
+            identity: selection_digest((id, task.created_at, &task.title, company)),
+        })
+    }
+
+    /// Exports address the standalone finding, never the node id accepted by
+    /// the reporter. Older records may no longer have an exploration node.
+    pub fn standalone_finding(&self, task: Id, id: Id) -> Option<&Finding> {
+        let finding = self.findings.get(&id)?;
+        if id.is_nil()
+            || finding.id != id
+            || finding.task_id != task
+            || finding.node_id == id
+            || self.nodes.contains_key(&id)
+        {
+            return None;
+        }
+        Some(finding)
+    }
+
+    pub fn finding_target(&self, task: Id, id: Id) -> Option<FindingTarget> {
+        let finding = self.standalone_finding(task, id)?;
+        Some(FindingTarget {
+            task: self.task_target(task)?,
+            id,
+            identity: selection_digest(finding),
+        })
+    }
+
+    pub fn draft_target(&self, task: Option<Id>) -> Option<DraftTarget> {
+        if let Some(id) = task {
+            let target = self.task_target(id)?;
+            return Some(DraftTarget {
+                task,
+                company: Some(self.tasks[&id].company_id),
+                identity: target.identity,
+            });
+        }
+        if !self.tasks.is_empty() || self.companies.len() > 1 {
+            return None;
+        }
+        let owner = self.companies.first_key_value();
+        if owner.is_some_and(|(id, c)| *id != c.id) {
+            return None;
+        }
+        Some(DraftTarget {
+            task: None,
+            company: owner.map(|(id, _)| *id),
+            identity: selection_digest(owner),
+        })
+    }
+
+    pub fn task_review(&self, id: Id) -> Option<TaskReview> {
+        let target = self.task_target(id)?;
+        let task = &self.tasks[&id];
+        let transition = self
+            .activities
+            .iter()
+            .rev()
+            .find(|a| {
+                a.task_id == Some(id)
+                    && matches!(
+                        a.event.as_str(),
+                        "task_created"
+                            | "draft_created"
+                            | "task_started"
+                            | "task_paused"
+                            | "task_resumed"
+                            | "activity_error"
+                            | "activity_review"
+                    )
+            })
+            .map(|a| a.id);
+        Some(TaskReview {
+            target,
+            phase: task.phase,
+            transition,
+            // A running task can only be paused. Consuming tokens or
+            // changing worker counters must not invalidate a stop request.
+            configuration: (task.phase != TaskPhase::Running).then(|| selection_digest(task)),
+        })
+    }
+
+    pub fn add_company(&mut self, name: impl Into<String>, scope: Vec<ScopeRule>) -> Id {
+        let id = Uuid::new_v4();
+        self.companies.insert(
+            id,
+            Company {
+                id,
+                name: name.into(),
+                scope,
+                created_at: now(),
+            },
+        );
+        id
+    }
+
+    pub fn create_draft(&mut self, mut task: Task) -> Id {
+        task.authorized = false;
+        task.phase = TaskPhase::Draft;
+        let id = task.id;
+        self.tasks.insert(task.id, task);
+        self.activity(
+            Some(id),
+            "operator",
+            "draft_created",
+            "scope and authorization still required",
+        );
+        id
+    }
+
+    pub fn create_task(&mut self, mut task: Task) -> Result<Id, ModelError> {
+        if !task.authorized {
+            return Err(ModelError::NotAuthorized);
+        }
+        let company = self
+            .companies
+            .get(&task.company_id)
+            .ok_or(ModelError::UnknownTask(task.company_id))?;
+        let mut scopes = company.scope.clone();
+        scopes.extend(task.scope.clone());
+        if scopes.is_empty() {
+            return Err(ModelError::EmptyScope);
+        }
+        task.scope = scopes;
+        task.target_gate = true;
+        task.phase = TaskPhase::Ready;
+        let id = task.id;
+        self.tasks.insert(id, task);
+        self.activity(
+            Some(id),
+            "operator",
+            "task_created",
+            "authorized scope recorded",
+        );
+        Ok(id)
+    }
+
+    pub fn insert_node(&mut self, node: ExplorationNode) -> Result<Id, ModelError> {
+        if !self.tasks.contains_key(&node.task_id) {
+            return Err(ModelError::UnknownTask(node.task_id));
+        }
+        let id = node.id;
+        self.nodes.insert(id, node);
+        self.activity(None, "system", "graph_changed", "node inserted");
+        Ok(id)
+    }
+
+    pub fn insert_asset(&mut self, asset: Asset) -> (Id, bool) {
+        if let Some(existing) = self
+            .assets
+            .values()
+            .find(|a| a.dedupe_key == asset.dedupe_key)
+        {
+            return (existing.id, false);
+        }
+        let id = asset.id;
+        self.assets.insert(id, asset);
+        (id, true)
+    }
+
+    pub fn anchor(&mut self, node_id: Id, asset_id: Id) -> Result<bool, ModelError> {
+        let node = self
+            .nodes
+            .get(&node_id)
+            .ok_or(ModelError::UnknownNode(node_id))?;
+        let task = self
+            .tasks
+            .get(&node.task_id)
+            .ok_or(ModelError::UnknownTask(node.task_id))?;
+        let asset = self
+            .assets
+            .get(&asset_id)
+            .ok_or(ModelError::UnknownAsset(asset_id))?;
+        if asset.company_id != task.company_id {
+            return Err(ModelError::TaskMismatch);
+        }
+        Ok(self.anchors.insert((node_id, asset_id)))
+    }
+
+    pub fn connect(&mut self, from: Id, to: Id, kind: EdgeKind) -> Result<(), ModelError> {
+        let left = self.nodes.get(&from).ok_or(ModelError::UnknownNode(from))?;
+        let right = self.nodes.get(&to).ok_or(ModelError::UnknownNode(to))?;
+        if left.task_id != right.task_id {
+            return Err(ModelError::TaskMismatch);
+        }
+        if !self
+            .edges
+            .iter()
+            .any(|e| e.from == from && e.to == to && e.kind == kind)
+        {
+            self.edges.push(ExplorationEdge { from, to, kind });
+        }
+        Ok(())
+    }
+
+    pub fn claim_next(
+        &mut self,
+        task_id: Id,
+        worker: &str,
+        profile: &str,
+        ttl: i64,
+    ) -> Result<Id, ModelError> {
+        let clock = now();
+        let mut candidates: Vec<&ExplorationNode> = self
+            .nodes
+            .values()
+            .filter(|node| {
+                node.task_id == task_id
+                    && node.kind == NodeKind::Intent
+                    && matches!(node.status, NodeStatus::Open | NodeStatus::Queued)
+                    && node.not_before <= clock
+                    && node.prerequisites.iter().all(|prerequisite| {
+                        self.nodes
+                            .get(prerequisite)
+                            .is_some_and(|n| matches!(n.status, NodeStatus::Done | NodeStatus::Met))
+                    })
+            })
+            .collect();
+        candidates.sort_by_key(|node| (node.priority, node.created_at, node.id));
+        let id = candidates
+            .first()
+            .map(|node| node.id)
+            .ok_or(ModelError::EmptyFrontier)?;
+        let node = self.nodes.get_mut(&id).ok_or(ModelError::UnknownNode(id))?;
+        node.status = NodeStatus::Claimed;
+        node.fence = node.fence.saturating_add(1);
+        node.assignee = Some(worker.to_owned());
+        node.llm_profile_id = Some(profile.to_owned());
+        node.claim_deadline = now().saturating_add(ttl);
+        Ok(id)
+    }
+
+    fn direction(&self, task: Id, intent: Id) -> Result<&ExplorationNode, ModelError> {
+        let node = self
+            .nodes
+            .get(&intent)
+            .ok_or(ModelError::UnknownNode(intent))?;
+        if node.task_id != task {
+            return Err(ModelError::TaskMismatch);
+        }
+        if node.kind != NodeKind::Intent {
+            return Err(ModelError::IntentState("not a direction"));
+        }
+        Ok(node)
+    }
+
+    /// holds back an open direction. a running or waiting intent keeps its
+    /// claim: that work is stopped with `kill_work`, not paused. `false`
+    /// when the intent was already paused.
+    pub fn pause_intent(&mut self, task: Id, intent: Id) -> Result<bool, ModelError> {
+        let status = self.direction(task, intent)?.status;
+        match status {
+            NodeStatus::Paused => Ok(false),
+            NodeStatus::Open | NodeStatus::Queued => {
+                let node = self.nodes.get_mut(&intent).expect("checked above");
+                node.status = NodeStatus::Paused;
+                node.updated_at = now();
+                Ok(true)
+            }
+            _ => Err(ModelError::IntentState(status.label())),
+        }
+    }
+
+    /// returns a paused direction to the frontier. `false` when it was
+    /// already open or queued.
+    pub fn resume_intent(&mut self, task: Id, intent: Id) -> Result<bool, ModelError> {
+        let status = self.direction(task, intent)?.status;
+        match status {
+            NodeStatus::Open | NodeStatus::Queued => Ok(false),
+            NodeStatus::Paused => {
+                let node = self.nodes.get_mut(&intent).expect("checked above");
+                node.status = NodeStatus::Queued;
+                node.updated_at = now();
+                Ok(true)
+            }
+            _ => Err(ModelError::IntentState(status.label())),
+        }
+    }
+
+    /// cancels a direction nobody is running. `false` when it was already
+    /// cancelled.
+    ///
+    /// a direction that waits for an answer can be cancelled only when no
+    /// request for it can be confirmed: a legacy question without a provable
+    /// hold would otherwise hold its task open for good. nothing is inferred
+    /// and the direction is never run again. a direction with a request that
+    /// can be answered is not cancelled here: the question is answered in
+    /// review.
+    pub fn cancel_direction(&mut self, task: Id, intent: Id) -> Result<bool, ModelError> {
+        let status = self.direction(task, intent)?.status;
+        match status {
+            NodeStatus::Cancelled => Ok(false),
+            NodeStatus::Waiting if !self.waiting_questions().contains_key(&intent) => {
+                let node = self.nodes.get_mut(&intent).expect("checked above");
+                node.status = NodeStatus::Cancelled;
+                node.assignee = None;
+                node.updated_at = now();
+                Ok(true)
+            }
+            NodeStatus::Waiting => Err(ModelError::IntentState(
+                "waiting on a request that can be answered",
+            )),
+            NodeStatus::Open | NodeStatus::Queued | NodeStatus::Paused => {
+                let node = self.nodes.get_mut(&intent).expect("checked above");
+                node.status = NodeStatus::Cancelled;
+                node.assignee = None;
+                node.updated_at = now();
+                Ok(true)
+            }
+            _ => Err(ModelError::IntentState(status.label())),
+        }
+    }
+
+    pub fn release_expired_claims(&mut self, clock: i64) -> usize {
+        let mut released = 0;
+        for node in self.nodes.values_mut() {
+            if node.status == NodeStatus::Claimed && node.claim_deadline <= clock {
+                node.status = NodeStatus::Open;
+                node.assignee = None;
+                node.llm_profile_id = None;
+                node.claim_deadline = 0;
+                released += 1;
+            }
+        }
+        released
+    }
+
+    pub fn prove_goal(&mut self, goal_id: Id, finding_id: Id) -> Result<(), ModelError> {
+        let finding = self
+            .findings
+            .get(&finding_id)
+            .ok_or(ModelError::MissingProof)?;
+        if finding.asset_ids.is_empty()
+            || finding.status != FindingStatus::Verified
+            || finding.verification_status != VerificationStatus::Verified
+            || !self.nodes.get(&finding.node_id).is_some_and(|node| {
+                node.task_id == finding.task_id && node.kind == NodeKind::Finding
+            })
+            || !self.edges.iter().any(|edge| {
+                edge.from == finding.node_id && edge.to == goal_id && edge.kind == EdgeKind::Proves
+            })
+        {
+            return Err(ModelError::MissingProof);
+        }
+        let goal = self
+            .nodes
+            .get_mut(&goal_id)
+            .ok_or(ModelError::UnknownNode(goal_id))?;
+        if goal.task_id != finding.task_id
+            || goal.kind != NodeKind::Goal
+            || matches!(goal.status, NodeStatus::Superseded | NodeStatus::Cancelled)
+        {
+            return Err(ModelError::MissingProof);
+        }
+        goal.status = NodeStatus::Met;
+        goal.updated_at = now();
+        Ok(())
+    }
+
+    pub fn coverage(&self, task_id: Id) -> (usize, usize) {
+        let Some(task) = self.tasks.get(&task_id) else {
+            return (0, 0);
+        };
+        let assets: Vec<Id> = self
+            .assets
+            .values()
+            .filter(|asset| asset.company_id == task.company_id)
+            .map(|asset| asset.id)
+            .collect();
+        let tested = assets
+            .iter()
+            .filter(|asset_id| {
+                self.anchors.iter().any(|(node_id, anchor_id)| {
+                    anchor_id == *asset_id
+                        && self.nodes.get(node_id).is_some_and(|node| {
+                            node.task_id == task_id && node.status == NodeStatus::Done
+                        })
+                })
+            })
+            .count();
+        (tested, assets.len())
+    }
+
+    pub fn activity(&mut self, task_id: Option<Id>, actor: &str, event: &str, detail: &str) {
+        self.activities.push(Activity {
+            id: Uuid::new_v4(),
+            task_id,
+            at: now(),
+            actor: actor.to_owned(),
+            event: event.to_owned(),
+            detail: detail.to_owned(),
+        });
+    }
+
+    pub fn children_of(&self, id: Id, kind: EdgeKind) -> Vec<Id> {
+        self.edges
+            .iter()
+            .filter(|edge| edge.from == id && edge.kind == kind)
+            .map(|edge| edge.to)
+            .collect()
+    }
+
+    pub fn parents_of(&self, id: Id, kind: EdgeKind) -> Vec<Id> {
+        self.edges
+            .iter()
+            .filter(|edge| edge.to == id && edge.kind == kind)
+            .map(|edge| edge.from)
+            .collect()
+    }
+
+    pub fn task_nodes(&self, task_id: Id, kind: NodeKind) -> Vec<&ExplorationNode> {
+        self.nodes
+            .values()
+            .filter(|node| node.task_id == task_id && node.kind == kind)
+            .collect()
+    }
+
+    pub fn open_goals(&self, task_id: Id) -> Vec<Id> {
+        self.nodes
+            .values()
+            .filter(|node| {
+                node.task_id == task_id
+                    && node.kind == NodeKind::Goal
+                    && !matches!(node.status, NodeStatus::Met | NodeStatus::Superseded)
+            })
+            .map(|node| node.id)
+            .collect()
+    }
+
+    /// open or queued intents whose prerequisites are satisfied and whose
+    /// scheduled time has arrived.
+    pub fn ready_frontier(&self, task_id: Id) -> Vec<Id> {
+        let clock = now();
+        self.ready_frontier_at(task_id, clock)
+    }
+
+    pub fn ready_frontier_at(&self, task_id: Id, clock: i64) -> Vec<Id> {
+        self.nodes
+            .values()
+            .filter(|node| {
+                node.task_id == task_id
+                    && node.kind == NodeKind::Intent
+                    && matches!(node.status, NodeStatus::Open | NodeStatus::Queued)
+                    && node.not_before <= clock
+                    && node.prerequisites.iter().all(|prerequisite| {
+                        self.nodes.get(prerequisite).is_some_and(|parent| {
+                            matches!(parent.status, NodeStatus::Done | NodeStatus::Met)
+                        })
+                    })
+            })
+            .map(|node| node.id)
+            .collect()
+    }
+
+    /// replaces every unmet goal; met goals are kept as history.
+    pub fn set_goals(
+        &mut self,
+        task_id: Id,
+        goals: Vec<(String, String)>,
+    ) -> Result<Vec<Id>, ModelError> {
+        let superseded: Vec<Id> = self
+            .nodes
+            .values()
+            .filter(|node| {
+                node.task_id == task_id
+                    && node.kind == NodeKind::Goal
+                    && node.status != NodeStatus::Met
+            })
+            .map(|node| node.id)
+            .collect();
+        let stamp = now();
+        for id in &superseded {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.status = NodeStatus::Superseded;
+                node.updated_at = stamp;
+            }
+        }
+        self.retire_hypotheses_for(&superseded);
+        let mut ids = Vec::new();
+        for (title, body) in goals {
+            let id =
+                self.insert_node(ExplorationNode::new(task_id, NodeKind::Goal, title, body))?;
+            ids.push(id);
+        }
+        self.activity(
+            Some(task_id),
+            "planner",
+            "goals_set",
+            &format!("{} open goals", ids.len()),
+        );
+        Ok(ids)
+    }
+
+    pub fn add_hint(&mut self, task_id: Id, text: impl Into<String>, source: Option<Id>) -> Id {
+        let hint = ExplorationNode::new(task_id, NodeKind::Hint, "hint", text);
+        let hint_id = hint.id;
+        self.nodes.insert(hint_id, hint);
+        if let Some(source) = source
+            && let Err(error) = self.connect(source, hint_id, EdgeKind::DerivedFrom)
+        {
+            self.activity(Some(task_id), "system", "graph_error", &error.to_string());
+        }
+        self.activity(Some(task_id), "agent", "hint_added", "planning hint");
+        hint_id
+    }
+
+    /// map each waiting intent to its one outstanding question. duplicates for
+    /// the same generation are ambiguous, even if only one looks well-formed.
+    /// the desktop, cli and decision writer all use this predicate.
+    pub fn waiting_questions(&self) -> BTreeMap<Id, Id> {
+        let mut holds = BTreeMap::new();
+        for (id, request) in &self.approvals {
+            let Some(intent) = request.node_id else {
+                continue;
+            };
+            let Some(node) = self.nodes.get(&intent) else {
+                continue;
+            };
+            if !request.is_pending() || request.node_fence != Some(node.fence) {
+                continue;
+            }
+            let valid = node.id == intent
+                && node.kind == NodeKind::Intent
+                && node.status == NodeStatus::Waiting
+                && node.task_id == request.task_id
+                && request.id == *id
+                && request.subject == "operator question"
+                && request.target.is_none()
+                && request.company_id.is_none();
+            holds
+                .entry(intent)
+                .and_modify(|v| *v = None)
+                .or_insert(valid.then_some(*id));
+        }
+        holds
+            .into_iter()
+            .filter_map(|(intent, id)| Some((intent, id?)))
+            .collect()
+    }
+
+    /// an operator question holds its intent until an operator answers.
+    pub fn ask_operator(&mut self, intent_id: Id, question: &str) -> Id {
+        let mut approval = Approval::pending(Id::nil(), "operator question", question, 0);
+        if let Some(node) = self.nodes.get_mut(&intent_id) {
+            approval.task_id = node.task_id;
+            approval.node_id = Some(intent_id);
+            approval.node_fence = Some(node.fence);
+            node.status = NodeStatus::Waiting;
+            node.updated_at = now();
+        }
+        let id = approval.id;
+        let task_id = approval.task_id;
+        self.approvals.insert(id, approval);
+        self.activity(
+            Some(task_id),
+            "worker",
+            "operator_question",
+            "intent waits for an operator answer",
+        );
+        id
+    }
+
+    /// a scope or network request never widens scope: it opens a pending
+    /// operator approval that the operator must decide.
+    pub fn request_scope(&mut self, task_id: Id, subject: &str, target: &str, reason: &str) -> Id {
+        let mut approval = Approval::pending(task_id, subject, &format!("{target}: {reason}"), 35);
+        approval.target = Some(target.to_owned());
+        approval.company_id = self.tasks.get(&task_id).map(|task| task.company_id);
+        let id = approval.id;
+        self.approvals.insert(id, approval);
+        self.activity(
+            Some(task_id),
+            "agent",
+            "scope_requested",
+            "pending operator approval; no access granted",
+        );
+        id
+    }
+
+    pub fn record_coverage(&mut self, mut entry: CoverageEntry) -> Id {
+        entry.at = now();
+        let id = entry.id;
+        self.coverage.insert(id, entry);
+        self.activity(
+            Some(self.coverage[&id].task_id),
+            "worker",
+            "coverage_recorded",
+            self.coverage[&id].outcome.label(),
+        );
+        id
+    }
+
+    pub fn coverage_of(&self, task_id: Id) -> Vec<&CoverageEntry> {
+        self.coverage
+            .values()
+            .filter(|entry| entry.task_id == task_id)
+            .collect()
+    }
+
+    pub fn demo() -> Self {
+        let mut project = Self::default();
+        let company = project.add_company("local laboratory", vec![ScopeRule::allow("localhost")]);
+        let mut task = Task::new(
+            company,
+            "http evidence walkthrough",
+            vec![ScopeRule::allow("127.0.0.1")],
+        );
+        task.authorized = true;
+        task.phase = TaskPhase::Running;
+        task.llm_profile_ids = vec!["lore".into(), "local".into()];
+        task.llm_rotate = true;
+        task.worker_count = 2;
+        let task_id = project.create_task(task).expect("demo task is authorized");
+        project
+            .tasks
+            .get_mut(&task_id)
+            .expect("demo task exists")
+            .phase = TaskPhase::Running;
+        let domain = project
+            .insert_asset(Asset::new(
+                company,
+                AssetKind::RootDomain,
+                "localhost",
+                None,
+            ))
+            .0;
+        let endpoint = project
+            .insert_asset(Asset::new(
+                company,
+                AssetKind::Endpoint,
+                "http://127.0.0.1/health",
+                Some(domain),
+            ))
+            .0;
+        let goal = project
+            .insert_node(ExplorationNode::new(
+                task_id,
+                NodeKind::Goal,
+                "prove the evidence chain",
+                "capture a bounded response and bind every claim to it",
+            ))
+            .expect("demo goal");
+        let intent = project
+            .insert_node(ExplorationNode::new(
+                task_id,
+                NodeKind::Intent,
+                "inspect the health response",
+                "read one explicit local endpoint without sending a request",
+            ))
+            .expect("demo intent");
+        project
+            .connect(goal, intent, EdgeKind::Spawns)
+            .expect("demo edge");
+        let fact = project
+            .insert_node(ExplorationNode::new(
+                task_id,
+                NodeKind::Fact,
+                "response schema recorded",
+                "health response contains the expected version field",
+            ))
+            .expect("demo fact");
+        project
+            .connect(intent, fact, EdgeKind::Yields)
+            .expect("demo edge");
+        project.nodes.get_mut(&intent).expect("intent").status = NodeStatus::Done;
+        project.anchor(intent, endpoint).expect("demo anchor");
+        project.anchor(fact, endpoint).expect("demo anchor");
+        project.activity(
+            Some(task_id),
+            "planner",
+            "intent_dispatched",
+            "local read-only walkthrough",
+        );
+        project.activity(
+            Some(task_id),
+            "worker",
+            "fact_recorded",
+            "evidence quotes awaiting review",
+        );
+        project.activity(Some(task_id), "operator", "scope_approved", "loopback only");
+        project
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_keeps_the_last_messages_of_each_task() {
+        let mut workspace = Workspace::default();
+        let company = workspace.add_company("local laboratory", vec![]);
+        let task = workspace.create_draft(Task::new(company, "fixture", vec![]));
+        let other = workspace.create_draft(Task::new(company, "other", vec![]));
+        assert!(workspace.conversation_of(task).is_empty());
+        for index in 0..(CONVERSATION_LIMIT + 5) {
+            workspace.push_conversation(
+                task,
+                ConversationRole::Operator,
+                &format!("message {index}"),
+            );
+        }
+        workspace.push_conversation(other, ConversationRole::Assistant, "kept");
+        let kept = workspace.conversation_of(task);
+        assert_eq!(kept.len(), CONVERSATION_LIMIT);
+        assert_eq!(kept[0].text, "message 5");
+        assert_eq!(
+            kept.last().unwrap().text,
+            format!("message {}", CONVERSATION_LIMIT + 4)
+        );
+        assert_eq!(kept[0].role, ConversationRole::Operator);
+        assert_eq!(kept[0].role.label(), "operator");
+        assert_eq!(workspace.conversation_of(other).len(), 1);
+        assert_eq!(workspace.conversation_of(other)[0].text, "kept");
+    }
+
+    fn task() -> (Workspace, Id, Id) {
+        let mut project = Workspace::default();
+        let company = project.add_company("lab", vec![ScopeRule::allow("localhost")]);
+        let mut task = Task::new(company, "local", vec![]);
+        task.authorized = true;
+        let id = project.create_task(task).unwrap();
+        (project, id, company)
+    }
+
+    #[test]
+    fn task_creation_fails_closed() {
+        let mut project = Workspace::default();
+        let company = project.add_company("lab", vec![]);
+        assert_eq!(
+            project.create_task(Task::new(company, "no", vec![])),
+            Err(ModelError::NotAuthorized)
+        );
+        let mut authorized = Task::new(company, "no", vec![]);
+        authorized.authorized = true;
+        assert_eq!(project.create_task(authorized), Err(ModelError::EmptyScope));
+    }
+
+    #[test]
+    fn graph_dedupes_assets_and_rejects_cross_company_anchors() {
+        let mut project = Workspace::default();
+        let a = project.add_company("a", vec![]);
+        let b = project.add_company("b", vec![]);
+        let first = project.insert_asset(Asset::new(a, AssetKind::RootDomain, "Example.COM", None));
+        let second =
+            project.insert_asset(Asset::new(a, AssetKind::RootDomain, "example.com", None));
+        assert_eq!(first.0, second.0);
+        assert!(!second.1);
+        let mut task = Task::new(b, "b", vec![]);
+        task.authorized = true;
+        project
+            .companies
+            .get_mut(&b)
+            .unwrap()
+            .scope
+            .push(ScopeRule::allow("b.test"));
+        project.create_task(task).unwrap();
+        let goal = project
+            .insert_node(ExplorationNode::new(
+                project.tasks.keys().next().copied().unwrap(),
+                NodeKind::Goal,
+                "g",
+                "b",
+            ))
+            .unwrap();
+        assert_eq!(project.anchor(goal, first.0), Err(ModelError::TaskMismatch));
+    }
+
+    #[test]
+    fn claim_fencing_and_expiry() {
+        let (mut project, task_id, _) = task();
+        let intent = project
+            .insert_node(ExplorationNode::new(task_id, NodeKind::Intent, "i", "b"))
+            .unwrap();
+        project.claim_next(task_id, "worker 1", "a", 300).unwrap();
+        assert_eq!(
+            project.claim_next(task_id, "worker 2", "b", 300),
+            Err(ModelError::EmptyFrontier)
+        );
+        assert_eq!(project.release_expired_claims(now() + 301), 1);
+        project.claim_next(task_id, "worker 2", "b", 300).unwrap();
+        assert_eq!(project.nodes[&intent].fence, 2);
+        assert_eq!(project.nodes[&intent].assignee.as_deref(), Some("worker 2"));
+    }
+
+    #[test]
+    fn verified_proof_is_required() {
+        let (mut project, task_id, _) = task();
+        let goal = project
+            .insert_node(ExplorationNode::new(task_id, NodeKind::Goal, "g", "b"))
+            .unwrap();
+        assert_eq!(
+            project.prove_goal(goal, Uuid::new_v4()),
+            Err(ModelError::MissingProof)
+        );
+    }
+
+    #[test]
+    fn budget_reserve_cannot_start_another_worker() {
+        let budget = Budget {
+            max_tokens: 100_000,
+            max_turns: 20,
+            used_tokens: 80_000,
+            used_turns: 10,
+        };
+        assert!(budget.inside_wrap_up());
+        assert!(!budget.can_start_worker(50_000, 10));
+        assert!(!budget.can_start_planner(8_000, 50_000));
+    }
+
+    #[test]
+    fn unconfigured_budget_is_not_an_implicit_limit() {
+        let budget = Budget::default();
+        assert!(!budget.limited());
+        assert!(!budget.inside_wrap_up());
+        assert!(budget.can_start_worker(50_000, 10));
+        assert!(budget.can_start_planner(10_000, 50_000));
+    }
+}

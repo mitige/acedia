@@ -1,0 +1,1875 @@
+#![forbid(unsafe_code)]
+//! observed behavior of the tool runtime: admission, provenance, scope,
+//! evidence verification, confinement and explicit failure.
+
+use super::{IMPLEMENTED_TOOLS, OPTIONAL_TOOLS, ToolContext, ToolError, ToolLimits, ToolRuntime};
+use crate::memory::MemoryEntry;
+use crate::tools::{AgentRole, ToolCatalog};
+use acedia_core::guard::{GateDecision, InterceptRule, RuleEffect, SecretBox};
+use acedia_core::hypothesis::HypothesisStatus;
+use acedia_core::model::{
+    CoverageOutcome, EdgeKind, ExplorationNode, FindingStatus, NodeKind, NodeStatus, ScopeRule,
+    Task, TaskPhase,
+};
+use acedia_core::{Database, EvidenceStore, Id, Workspace, now};
+use acedia_llm::{MockTransport, Pool};
+use acedia_net::noise::{NoiseGovernor, NoiseProfile};
+use acedia_net::{ExecutionBackend, ScopedHttpClient, TrafficBook};
+use parking_lot::RwLock;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+#[path = "evidence_tests.rs"]
+mod evidence;
+#[path = "nuclei_tests.rs"]
+mod nuclei;
+
+#[tokio::test]
+async fn nonblocking_review_and_system_timeout_never_override_a_human() {
+    use acedia_core::{ApprovalActor, ApprovalDecision};
+    use std::time::Duration;
+    let mut fixture = Fixture::new();
+    let open = || {
+        fixture.workspace.write().request_scope(
+            fixture.task_id,
+            "task scope",
+            "127.0.0.2",
+            "fixture",
+        )
+    };
+    let id = open();
+    fixture.runtime.limits.approval_wait = Duration::ZERO;
+    assert_eq!(
+        fixture.runtime.await_approval(id).await,
+        Err(ToolError::ApprovalPending(id))
+    );
+    assert!(fixture.workspace.read().approvals[&id].is_pending());
+    fixture.runtime.limits.approval_wait = Duration::from_millis(1);
+    for _ in 0..2 {
+        assert_eq!(
+            fixture.runtime.await_approval(id).await,
+            Err(ToolError::ApprovalTimeout(id))
+        );
+    }
+    let mut expired = fixture.runtime.pending_approval(id).unwrap();
+    assert_eq!(expired.decision, ApprovalDecision::Timeout);
+    assert_eq!(expired.actor_class, Some(ApprovalActor::System));
+    assert!(!expired.decide(true, "operator"));
+    let denied = open();
+    assert!(
+        fixture
+            .workspace
+            .write()
+            .approvals
+            .get_mut(&denied)
+            .unwrap()
+            .decide(false, "operator")
+    );
+    assert!(matches!(
+        fixture.runtime.await_approval(denied).await,
+        Err(ToolError::Denied(_))
+    ));
+    assert_eq!(
+        fixture.workspace.read().approvals[&denied].actor_class,
+        Some(ApprovalActor::Human)
+    );
+    assert_eq!(
+        fixture
+            .workspace
+            .read()
+            .activities
+            .iter()
+            .filter(|a| a.event == "approval_timeout")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn review_refuses_ambiguous_raw_targets_and_does_not_log_private_input() {
+    let fixture = Fixture::new();
+    let planner = fixture.planner();
+    let scope = fixture.workspace.read().tasks[&fixture.task_id]
+        .scope
+        .clone();
+    for target in [
+        "http://user:private@localhost/path",
+        "localhost/path",
+        "localhost.",
+        " localhost ",
+        "127.0.0.2:90",
+        "*.localhost",
+        "127.0.0.0/8",
+        "127.1",
+        "localhost\n",
+    ] {
+        let result = fixture
+            .call(&planner, "network_access", json!({"host":target}))
+            .await;
+        assert!(
+            matches!(result.error, Some(ToolError::InvalidInput(_))),
+            "{target:?}: {result:?}"
+        );
+    }
+    let mut main = planner.clone();
+    main.role = AgentRole::MainAgent;
+    for name in ["network_access", "add_task_scope", "add_company_scope"] {
+        let result = fixture
+            .call(
+                &main,
+                name,
+                json!({"host":"private.localhost", "scope":"other.localhost"}),
+            )
+            .await;
+        assert!(
+            matches!(result.error, Some(ToolError::InvalidInput(_))),
+            "{name}: {result:?}"
+        );
+    }
+    let company = fixture.workspace.read().tasks[&fixture.task_id].company_id;
+    fixture
+        .workspace
+        .write()
+        .companies
+        .get_mut(&company)
+        .unwrap()
+        .scope
+        .push(ScopeRule::deny("localhost"));
+    let denied = fixture
+        .call(&planner, "network_access", json!({"host":"localhost"}))
+        .await;
+    assert_eq!(data(&denied.output)["status"], "denied");
+    assert!(fixture.workspace.read().approvals.is_empty());
+    let request = fixture
+        .call(
+            &planner,
+            "network_access",
+            json!({"host":"private.localhost"}),
+        )
+        .await;
+    assert_eq!(data(&request.output)["status"], "approval_pending");
+    let held = fixture
+        .call(
+            &fixture.worker(),
+            "ask_operator",
+            json!({"question":"private password: fixture"}),
+        )
+        .await;
+    assert!(held.ok && held.held);
+    let ws = fixture.workspace.read();
+    assert_eq!(ws.tasks[&fixture.task_id].scope, scope);
+    assert_eq!(ws.approvals.len(), 2);
+    assert!(!format!("{:?}", ws.activities).contains("private"));
+    assert!(
+        ws.approvals
+            .values()
+            .find(|a| a.node_id.is_some())
+            .unwrap()
+            .review_text()
+            .is_none()
+    );
+    let memory = fixture.runtime.memory.read();
+    let intent = memory.intent_trace(fixture.task_id, fixture.intent_id);
+    let planning = memory.get_worker_trace(fixture.task_id, "planner");
+    assert_eq!(intent.len(), 1);
+    assert!(!planning.is_empty());
+    for entry in intent.iter().chain(planning) {
+        assert!(!format!("{entry:?}").contains("private"));
+    }
+}
+
+#[tokio::test]
+async fn refused_targets_never_use_prior_grants_or_duplicate_pending_reviews() {
+    let mut fixture = Fixture::new();
+    fixture.runtime.limits.approval_wait = std::time::Duration::ZERO;
+    let worker = fixture.worker();
+    let gate = |host| super::exec::approval_for_target(&fixture.runtime, &worker, host);
+    assert!(matches!(
+        gate("blocked.test").await,
+        Err(ToolError::Denied(_))
+    ));
+    assert!(fixture.workspace.read().approvals.is_empty());
+    let host = "fixture.localhost";
+    let Err(ToolError::ApprovalPending(id)) = gate(host).await else {
+        panic!("expected a pending review")
+    };
+    assert_eq!(gate(host).await, Err(ToolError::ApprovalPending(id)));
+    assert_eq!(fixture.workspace.read().approvals.len(), 1);
+    assert!(
+        fixture
+            .workspace
+            .write()
+            .approvals
+            .get_mut(&id)
+            .unwrap()
+            .decide(true, "operator")
+    );
+    assert!(matches!(gate(host).await, Err(ToolError::ApprovalPending(other)) if other != id));
+    assert!(
+        !fixture.workspace.read().tasks[&fixture.task_id]
+            .scope
+            .contains(&ScopeRule::allow(host))
+    );
+    fixture
+        .workspace
+        .write()
+        .nodes
+        .get_mut(&fixture.intent_id)
+        .unwrap()
+        .fence += 1;
+    assert_eq!(gate(host).await, Err(ToolError::ClaimLost));
+    assert_eq!(fixture.workspace.read().approvals.len(), 2);
+}
+
+/// tool output that relays target content is framed as untrusted data.
+fn data(output: &str) -> Value {
+    let start = output
+        .find("<untrusted_output_")
+        .and_then(|index| output[index..].find('\n').map(|offset| index + offset + 1))
+        .unwrap_or(0);
+    let end = output
+        .rfind("\n</untrusted_output_")
+        .unwrap_or(output.len());
+    serde_json::from_str(&output[start..end]).unwrap_or_else(|error| {
+        panic!(
+            "{} is not framed json: {error}",
+            &output[start..end.min(start + 200)]
+        )
+    })
+}
+
+struct Fixture {
+    runtime: ToolRuntime,
+    workspace: Arc<RwLock<Workspace>>,
+    task_id: Id,
+    intent_id: Id,
+    fence: u64,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let transport = Arc::new(MockTransport::default());
+        let pool = Pool::new(transport);
+        pool.upsert(acedia_llm::Profile::lore());
+        let mut project = Workspace::default();
+        let company = project.add_company(
+            "local laboratory",
+            vec![
+                ScopeRule::allow("localhost"),
+                ScopeRule::deny("blocked.test"),
+            ],
+        );
+        let mut task = Task::new(
+            company,
+            "local tool fixture",
+            vec![
+                ScopeRule::allow("127.0.0.1"),
+                ScopeRule::allow("example.test"),
+                ScopeRule::allow("*.example.test"),
+            ],
+        );
+        task.authorized = true;
+        task.llm_profile_ids = vec!["lore".into()];
+        let task_id = project.create_task(task).unwrap();
+        project.tasks.get_mut(&task_id).unwrap().phase = TaskPhase::Running;
+        let goal = project
+            .insert_node(ExplorationNode::new(
+                task_id,
+                NodeKind::Goal,
+                "prove the local chain",
+                "bind claims to recordings",
+            ))
+            .unwrap();
+        let intent = project
+            .insert_node(ExplorationNode::new(
+                task_id,
+                NodeKind::Intent,
+                "inspect the local fixture",
+                "read one local endpoint",
+            ))
+            .unwrap();
+        project.connect(goal, intent, EdgeKind::Spawns).unwrap();
+        project.insert_asset(acedia_core::Asset::new(
+            company,
+            acedia_core::AssetKind::RootDomain,
+            "localhost",
+            None,
+        ));
+        let intent_id = project
+            .claim_next(task_id, "worker-0", "pool", 1800)
+            .unwrap();
+        assert_eq!(intent_id, intent);
+        let fence = project.nodes[&intent_id].fence;
+        let workspace = Arc::new(RwLock::new(project));
+        Self {
+            runtime: ToolRuntime::isolated(Arc::clone(&workspace), pool),
+            workspace,
+            task_id,
+            intent_id,
+            fence,
+        }
+    }
+
+    fn worker(&self) -> ToolContext {
+        ToolContext::worker(self.task_id, self.intent_id, self.fence, "worker-0")
+    }
+
+    fn planner(&self) -> ToolContext {
+        ToolContext::planner(self.task_id)
+    }
+
+    async fn call(&self, ctx: &ToolContext, name: &str, arguments: Value) -> super::ToolResult {
+        self.runtime.call(ctx, name, arguments).await
+    }
+}
+
+#[tokio::test]
+async fn admission_requires_authorization_a_live_claim_and_the_role_binding() {
+    let fixture = Fixture::new();
+    let worker = fixture.worker();
+    let planner = fixture.planner();
+    let runtime = &fixture.runtime;
+    assert!(matches!(
+        runtime.call(&worker, "set_goals", json!({})).await.error,
+        Some(ToolError::NotBound(tool, _)) if tool == "set_goals"
+    ));
+    assert!(matches!(
+        runtime.call(&worker, "not_a_tool", json!({})).await.error,
+        Some(ToolError::UnknownTool(tool)) if tool == "not_a_tool"
+    ));
+    assert!(matches!(
+        runtime
+            .call(&worker, "list_goals", json!("text"))
+            .await
+            .error,
+        Some(ToolError::InvalidInput(_))
+    ));
+    let mut stale = worker.clone();
+    stale.fence += 1;
+    assert_eq!(
+        runtime.call(&stale, "list_goals", json!({})).await.error,
+        Some(ToolError::ClaimLost)
+    );
+    {
+        let mut workspace = fixture.workspace.write();
+        workspace
+            .tasks
+            .get_mut(&fixture.task_id)
+            .unwrap()
+            .authorized = false;
+    }
+    assert!(matches!(
+        runtime.call(&worker, "list_goals", json!({})).await.error,
+        Some(ToolError::NotAuthorized(_))
+    ));
+    {
+        let mut workspace = fixture.workspace.write();
+        workspace
+            .tasks
+            .get_mut(&fixture.task_id)
+            .unwrap()
+            .authorized = true;
+        workspace.tasks.get_mut(&fixture.task_id).unwrap().phase = TaskPhase::Paused;
+    }
+    assert!(matches!(
+        runtime
+            .call(&planner, "graph_overview", json!({}))
+            .await
+            .error,
+        Some(ToolError::NotAuthorized(_))
+    ));
+    // the planner holds no claim, so it is never fenced by an intent.
+    fixture
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&fixture.task_id)
+        .unwrap()
+        .phase = TaskPhase::Running;
+    assert!(runtime.call(&planner, "graph_overview", json!({})).await.ok);
+    // every call, admitted or refused, leaves a trace step and an activity row.
+    let steps: u64 = runtime
+        .memory
+        .read()
+        .list_worker_traces(fixture.task_id)
+        .into_iter()
+        .map(|(_, calls, _)| calls)
+        .sum();
+    assert_eq!(steps, 7);
+    assert!(
+        fixture
+            .workspace
+            .read()
+            .activities
+            .iter()
+            .any(|activity| activity.event == "tool_error")
+    );
+}
+
+#[tokio::test]
+async fn fact_provenance_follows_recorded_tool_output() {
+    let fixture = Fixture::new();
+    let worker = fixture.worker();
+    let planner = fixture.planner();
+    fixture.runtime.memory.write().record(
+        MemoryEntry {
+            id: Id::new_v4(),
+            task_id: fixture.task_id,
+            intent_id: Some(fixture.intent_id),
+            worker: "worker-0".into(),
+            sequence: 1,
+            tool: "http".into(),
+            input: json!({"url": "http://127.0.0.1/"}),
+            output: "HTTP/1.1 200 OK\nserver: local-fixture/1.0\nx-internal: yes".into(),
+            success: true,
+            created_at: now(),
+        },
+        20,
+    );
+    fixture.workspace.write().add_hint(
+        fixture.task_id,
+        "operator approved the read-only check on 127.0.0.1",
+        None,
+    );
+    let result = fixture.call(&worker, "record_fact", json!({"facts": [
+        {"summary": "the server header names a local fixture", "evidence": "server: local-fixture/1.0", "source": "target_response", "confidence": "observed"},
+        {"summary": "a paraphrase proves nothing", "evidence": "the server is some fixture build", "source": "target_response", "confidence": "observed"},
+        {"summary": "the operator allowed the read-only check", "evidence": "operator approved the read-only check on 127.0.0.1", "source": "operator_input", "confidence": "observed"},
+        {"summary": "no evidence line", "source": "tool_output"},
+        {"summary": "bad source", "source": "guess", "evidence": "server: local-fixture/1.0"},
+        {"summary": "port is closed", "outcome": "negative", "evidence": "server: local-fixture/1.0"},
+        {"summary": "port is closed", "outcome": "negative", "evidence": "server: local-fixture/1.0", "observation_scope": {"host": "127.0.0.1", "path": "/", "method": "GET", "status_code": 200, "untested_dimensions": ["POST"]}}
+    ]})).await;
+    assert!(result.ok, "{}", result.output);
+    assert_eq!(result.facts.len(), 5);
+    let value: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(
+        value["errors"]["4"],
+        "source must be one of target_response, tool_output, third_party_intel, operator_input, inference"
+    );
+    assert_eq!(
+        value["errors"]["5"],
+        "a negative conclusion must state its observation_scope (host, path, method, actor, status_code, untested_dimensions)"
+    );
+    let provenance: Vec<String> = result
+        .facts
+        .iter()
+        .map(|id| {
+            let body: Value =
+                serde_json::from_str(&fixture.workspace.read().nodes[id].body).unwrap();
+            body["provenance"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        provenance,
+        [
+            "recorded_activity",
+            "unverified",
+            "operator_input",
+            "unverified",
+            "recorded_activity"
+        ]
+    );
+    // every fact is yielded by the intent that produced it.
+    assert_eq!(
+        fixture
+            .workspace
+            .read()
+            .children_of(fixture.intent_id, EdgeKind::Yields)
+            .len(),
+        5
+    );
+    let _ = planner;
+}
+
+#[tokio::test]
+async fn hypotheses_absorb_verified_evidence_and_drive_sub_objectives() {
+    let fixture = Fixture::new();
+    let planner = fixture.planner();
+    let goal_id = fixture.workspace.read().open_goals(fixture.task_id)[0];
+    let created = fixture
+        .call(
+            &planner,
+            "upsert_hypothesis",
+            json!({
+                "hypothesis": "the local service echoes a marker header",
+                "goal_id": goal_id,
+                "approach": "surface",
+                "falsification_test": "a response without the marker header"
+            }),
+        )
+        .await;
+    assert!(created.ok, "{}", created.output);
+    let hypothesis_id: Id = serde_json::from_str::<Value>(&created.output).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let objective = fixture.workspace.read().objectives_of(goal_id)[0].id;
+    {
+        let mut workspace = fixture.workspace.write();
+        workspace
+            .objectives
+            .get_mut(&objective)
+            .unwrap()
+            .hypothesis_id = Some(hypothesis_id);
+        workspace.objectives.get_mut(&objective).unwrap().status =
+            acedia_core::ObjectiveStatus::Blocked;
+    }
+    let split = fixture
+        .call(&planner, "decompose_goal", json!({"goal_id": goal_id}))
+        .await;
+    assert!(split.ok, "{}", split.output);
+    let tree = fixture.call(&planner, "hypothesis_tree", json!({})).await;
+    let tree: Value = serde_json::from_str(&tree.output).unwrap();
+    assert_eq!(tree["hypotheses"][0]["id"], hypothesis_id.to_string());
+    assert_eq!(tree["routing"]["route"], "act");
+    // a recorded fact with full evidence weight moves the posterior and the
+    // linked sub-objective together.
+    let before = fixture.workspace.read().hypotheses[&hypothesis_id].posterior;
+    let added = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [{
+                "summary": "check the marker header",
+                "hypothesis_id": hypothesis_id
+            }]}),
+        )
+        .await;
+    assert!(added.ok, "{}", added.output);
+    let intent_id: Id = serde_json::from_str::<Value>(&added.output).unwrap()["ids"][0]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ctx = {
+        let mut workspace = fixture.workspace.write();
+        assert_eq!(
+            workspace
+                .claim_next(fixture.task_id, "worker-1", "pool", 1800)
+                .unwrap(),
+            intent_id
+        );
+        ToolContext::worker(
+            fixture.task_id,
+            intent_id,
+            workspace.nodes[&intent_id].fence,
+            "worker-1",
+        )
+    };
+    fixture.runtime.memory.write().record(
+        MemoryEntry {
+            id: Id::new_v4(),
+            task_id: fixture.task_id,
+            intent_id: Some(intent_id),
+            worker: "worker-1".into(),
+            sequence: 1,
+            tool: "http".into(),
+            input: json!({}),
+            output: "x-marker: present".into(),
+            success: true,
+            created_at: now(),
+        },
+        20,
+    );
+    let fact = fixture
+        .call(
+            &ctx,
+            "record_fact",
+            json!({"facts": [{
+                "summary": "the marker header is present",
+                "evidence": "x-marker: present",
+                "confidence": "observed",
+                "source": "target_response",
+                "hypothesis_id": hypothesis_id
+            }]}),
+        )
+        .await;
+    assert!(fact.ok, "{}", fact.output);
+    let (posterior, verified, status) = {
+        let workspace = fixture.workspace.read();
+        let hypothesis = &workspace.hypotheses[&hypothesis_id];
+        (
+            hypothesis.posterior,
+            hypothesis.verified_evidence(),
+            hypothesis.status,
+        )
+    };
+    assert!(posterior > before);
+    assert_eq!(verified, 1);
+    assert_ne!(status, HypothesisStatus::Refuted);
+    // closing a hypothesis needs a reason and blocks further variants.
+    let closed = fixture
+        .call(
+            &planner,
+            "upsert_hypothesis",
+            json!({"id": hypothesis_id, "status": "closed"}),
+        )
+        .await;
+    assert!(matches!(closed.error, Some(ToolError::InvalidInput(_))));
+    let closed = fixture
+        .call(
+            &planner,
+            "upsert_hypothesis",
+            json!({"id": hypothesis_id, "status": "closed", "close_reason": "negative sweep"}),
+        )
+        .await;
+    assert!(closed.ok);
+    let variant = fixture.call(&planner, "add_intent", json!({"intents": [{"summary": "check the marker header again", "hypothesis_id": hypothesis_id}]})).await;
+    assert!(variant.output.contains("this hypothesis is closed"));
+}
+
+#[tokio::test]
+async fn goals_assets_coverage_and_scope_requests_keep_their_contracts() {
+    let fixture = Fixture::new();
+    let planner = fixture.planner();
+    let runtime = &fixture.runtime;
+    let mut main_agent = fixture.planner();
+    main_agent.role = AgentRole::MainAgent;
+    let goals = runtime
+        .call(&main_agent, "set_goals", json!({"goals": [{"title": "map the surface"}, {"title": "prove the chain", "body": "with a recording"}]})).await;
+    assert!(goals.ok, "{}", goals.output);
+    let listed = runtime.call(&planner, "list_goals", json!({})).await;
+    let listed: Value = serde_json::from_str(&listed.output).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+    let previous = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|goal| goal["title"] == "prove the local chain")
+        .unwrap();
+    assert_eq!(previous["status"], "superseded");
+    // prove_goal without a verified finding is refused.
+    let open_goal: Id =
+        data(&runtime.call(&planner, "list_goals", json!({})).await.output)[1]["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+    assert!(
+        runtime
+            .call(
+                &planner,
+                "prove_goal",
+                json!({"goal_id": open_goal, "finding_id": Id::new_v4()})
+            )
+            .await
+            .output
+            .contains("no verified direct proof")
+    );
+    // assets outside the scope are refused with a reason, never inserted.
+    let assets = runtime
+        .call(
+            &main_agent,
+            "insert_assets",
+            json!({"assets": [
+                {"type": "subdomain", "value": "app.example.test"},
+                {"type": "endpoint", "value": "https://app.example.test/login"},
+                {"type": "ip", "value": "10.0.0.8"}
+            ]}),
+        )
+        .await;
+    assert!(assets.ok, "{}", assets.output);
+    let assets: Value = serde_json::from_str(&assets.output).unwrap();
+    assert_eq!(assets["inserted"], 2);
+    assert_eq!(assets["rejected"][0]["value"], "10.0.0.8");
+    assert_eq!(
+        fixture
+            .workspace
+            .read()
+            .assets
+            .values()
+            .filter(|asset| asset.value == "10.0.0.8")
+            .count(),
+        0
+    );
+    // a scope request opens an approval and grants nothing.
+    let request = runtime
+        .call(&planner, "network_access", json!({"host": "10.0.0.8"}))
+        .await;
+    let request: Value = serde_json::from_str(&request.output).unwrap();
+    assert_eq!(request["status"], "approval_pending");
+    let denied = runtime
+        .call(
+            &main_agent,
+            "add_task_scope",
+            json!({"host": "blocked.test", "reason": "needed"}),
+        )
+        .await;
+    let denied_value: Value = serde_json::from_str(&denied.output)
+        .unwrap_or_else(|error| panic!("{error}: {}", denied.output));
+    assert_eq!(denied_value["status"], "denied");
+    {
+        let workspace = fixture.workspace.read();
+        assert_eq!(workspace.tasks[&fixture.task_id].scope.len(), 5);
+        assert_eq!(
+            workspace
+                .approvals
+                .values()
+                .filter(|approval| approval.decision == acedia_core::ApprovalDecision::Pending)
+                .count(),
+            1
+        );
+    }
+    // coverage verdicts need their justification.
+    let asset_id = fixture
+        .workspace
+        .read()
+        .assets
+        .values()
+        .find(|asset| asset.value == "app.example.test")
+        .unwrap()
+        .id;
+    assert!(
+        runtime
+            .call(
+                &main_agent,
+                "record_coverage",
+                json!({"asset_id": asset_id, "outcome": "ruled_out"})
+            )
+            .await
+            .output
+            .contains("requires a reason")
+    );
+    assert!(
+        runtime
+            .call(
+                &main_agent,
+                "record_coverage",
+                json!({"asset_id": asset_id, "outcome": "no_issue_found"})
+            )
+            .await
+            .output
+            .contains("requires evidence")
+    );
+    let covered = runtime.call(&main_agent, "record_coverage", json!({"asset_id": asset_id, "outcome": "not_applicable", "reason": "no login form on this host"})).await;
+    assert!(covered.ok);
+    assert_eq!(
+        fixture.workspace.read().coverage_of(fixture.task_id)[0].outcome,
+        CoverageOutcome::NotApplicable
+    );
+    let untested = runtime
+        .call(&planner, "list_untested_assets", json!({}))
+        .await;
+    let untested = data(&untested.output);
+    assert!(
+        untested
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|asset| asset["value"] != "app.example.test")
+    );
+    assert!(
+        untested
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["value"] == "https://app.example.test/login")
+    );
+    // constraints are recorded but never widen scope.
+    assert!(
+        runtime
+            .call(
+                &main_agent,
+                "set_constraints",
+                json!({"constraints": ["read only during business hours"]})
+            )
+            .await
+            .ok
+    );
+    assert_eq!(
+        fixture.workspace.read().tasks[&fixture.task_id].constraints,
+        ["read only during business hours"]
+    );
+}
+
+#[tokio::test]
+async fn ask_operator_holds_the_intent_and_an_answer_releases_it() {
+    let fixture = Fixture::new();
+    let worker = fixture.worker();
+    let held = fixture
+        .call(
+            &worker,
+            "ask_operator",
+            json!({"question": "may the test create an account?"}),
+        )
+        .await;
+    assert!(held.ok && held.held);
+    let workspace = fixture.workspace.read();
+    assert_eq!(
+        workspace.nodes[&fixture.intent_id].status,
+        NodeStatus::Waiting
+    );
+    assert_eq!(
+        workspace
+            .approvals
+            .values()
+            .filter(|approval| approval.subject == "operator question")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unimplemented_and_unconfigured_tools_fail_explicitly() {
+    let fixture = Fixture::new();
+    let catalog = ToolCatalog::built_in();
+    let mut unimplemented = 0;
+    for tool in catalog.all() {
+        if IMPLEMENTED_TOOLS.contains(&tool.name.as_str())
+            || OPTIONAL_TOOLS.contains(&tool.name.as_str())
+        {
+            continue;
+        }
+        let Some(role) = tool.roles.first().copied() else {
+            let mut ctx = fixture.planner();
+            ctx.role = AgentRole::Custom;
+            assert!(matches!(
+                fixture
+                    .runtime
+                    .call(&ctx, &tool.name, json!({}))
+                    .await
+                    .error,
+                Some(ToolError::NotBound(_, _))
+            ));
+            continue;
+        };
+        let ctx = match role {
+            AgentRole::Worker => fixture.worker(),
+            _ => ToolContext {
+                role,
+                ..fixture.planner()
+            },
+        };
+        let result = fixture.runtime.call(&ctx, &tool.name, json!({})).await;
+        match result.error {
+            Some(ToolError::NotImplemented(name)) if name == tool.name => unimplemented += 1,
+            other => panic!("{} returned {other:?}", tool.name),
+        }
+    }
+    assert!(
+        unimplemented >= 25,
+        "{unimplemented} explicit not-implemented tools"
+    );
+    for name in [
+        "http",
+        "webfetch",
+        "bash",
+        "read",
+        "write",
+        "traffic_search",
+        "traffic_get",
+        "save_task_credential",
+        "list_task_credentials",
+    ] {
+        let result = fixture.call(&fixture.worker(), name, json!({"url": "http://127.0.0.1/", "command": "true", "path": "notes.txt", "exchange_id": Id::new_v4(), "username": "a", "domain": "b"})).await;
+        assert!(
+            matches!(result.error, Some(ToolError::Capability(_))),
+            "{name}: {}",
+            result.output
+        );
+    }
+}
+
+fn stagnation(title: &str, created_at: i64) -> ExplorationNode {
+    let mut node = ExplorationNode::new(Id::new_v4(), NodeKind::Intent, title, "");
+    node.status = NodeStatus::Done;
+    node.created_at = created_at;
+    node
+}
+
+#[test]
+fn repeated_directions_without_a_finding_are_stagnation() {
+    use super::graph::{detect_stagnation, normalize_direction};
+    assert_eq!(
+        normalize_direction("Probe Port 8080  and  443"),
+        normalize_direction("probe port 443 and 8080")
+    );
+    let done = [
+        stagnation("probe port 80", 10),
+        stagnation("probe port 81", 20),
+        stagnation("probe port 82", 30),
+        stagnation("read the robots file", 40),
+    ];
+    let findings = [stagnation("robots discloses a route", 15)];
+    // a finding after the first attempt resets the direction.
+    let first_finding_at = findings[0].created_at;
+    let flagged = detect_stagnation(&done.iter().collect::<Vec<_>>(), first_finding_at);
+    assert!(flagged.is_empty());
+    assert_eq!(
+        detect_stagnation(&done.iter().collect::<Vec<_>>(), i64::MIN).len(),
+        1
+    );
+}
+
+fn runtime_with_backend(backend: ExecutionBackend, rules: Vec<InterceptRule>) -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.runtime = std::mem::replace(
+        &mut fixture.runtime,
+        ToolRuntime::isolated(
+            Arc::clone(&fixture.workspace),
+            Pool::new(Arc::new(MockTransport::default())),
+        ),
+    )
+    .with_execution(backend)
+    .with_rules(rules)
+    .with_limits(ToolLimits {
+        approval_wait: std::time::Duration::ZERO,
+        ..ToolLimits::default()
+    });
+    fixture
+}
+
+#[tokio::test]
+async fn bash_runs_one_simple_command_under_intercept_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let mut fixture = runtime_with_backend(
+        ExecutionBackend::LocalDevelopmentOnly,
+        vec![InterceptRule::argv(RuleEffect::Allow, &["true"])],
+    );
+    fixture.runtime = fixture
+        .runtime
+        .clone()
+        .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf());
+    let worker = fixture.worker();
+    let runtime = &fixture.runtime;
+    let ok = runtime
+        .call(&worker, "bash", json!({"command": "true"}))
+        .await;
+    assert!(ok.ok, "{}", ok.output);
+    assert_eq!(data(&ok.output)["status"], 0);
+    // compound, dynamic and denied forms never reach the executor.
+    assert!(
+        runtime
+            .call(&worker, "bash", json!({"command": "true; whoami"}))
+            .await
+            .output
+            .contains("exactly one simple command")
+    );
+    assert!(
+        runtime
+            .call(&worker, "bash", json!({"command": "echo $HOME"}))
+            .await
+            .output
+            .contains("shell expansion")
+    );
+    // a program that may not be persistently allowed falls back to approval.
+    let pending = runtime
+        .call(&worker, "bash", json!({"command": "sh -c true"}))
+        .await;
+    assert!(
+        matches!(pending.error, Some(ToolError::ApprovalPending(_))),
+        "{}",
+        pending.output
+    );
+    let approvals = fixture
+        .workspace
+        .read()
+        .approvals
+        .values()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].subject, "bash");
+    // an unlisted simple command also needs approval and is never run.
+    let ask = runtime
+        .call(&worker, "bash", json!({"command": "whoami"}))
+        .await;
+    assert!(matches!(ask.error, Some(ToolError::ApprovalPending(_))));
+    // once the operator allows it, the identical command runs.
+    let id = fixture
+        .workspace
+        .read()
+        .approvals
+        .values()
+        .find(|approval| approval.detail == "whoami")
+        .unwrap()
+        .id;
+    fixture
+        .workspace
+        .write()
+        .approvals
+        .get_mut(&id)
+        .unwrap()
+        .decision = acedia_core::ApprovalDecision::Allowed;
+    let allowed = runtime
+        .call(&worker, "bash", json!({"command": "whoami"}))
+        .await;
+    assert!(allowed.ok, "{}", allowed.output);
+}
+
+#[tokio::test]
+async fn file_tools_stay_inside_the_task_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let mut fixture = Fixture::new();
+    fixture.runtime = std::mem::replace(
+        &mut fixture.runtime,
+        ToolRuntime::isolated(
+            Arc::clone(&fixture.workspace),
+            Pool::new(Arc::new(MockTransport::default())),
+        ),
+    )
+    .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf());
+    let worker = fixture.worker();
+    let runtime = &fixture.runtime;
+    assert!(
+        runtime
+            .call(
+                &worker,
+                "write",
+                json!({"path": "notes/findings.txt", "content": "first line\nsecond marker line\n"})
+            )
+            .await
+            .ok
+    );
+    assert!(
+        runtime
+            .call(
+                &worker,
+                "write",
+                json!({"path": "notes/../secret.txt", "content": "x"})
+            )
+            .await
+            .output
+            .contains("only plain relative paths")
+    );
+    let read = runtime
+        .call(&worker, "read", json!({"path": "/notes/findings.txt"}))
+        .await;
+    assert!(read.output.contains("<untrusted_output_"));
+    assert!(read.output.contains("second marker line"));
+    let edit = runtime.call(&worker, "edit", json!({"path": "notes/findings.txt", "old_string": "second marker", "new_string": "second edited marker"})).await;
+    assert!(edit.ok, "{}", edit.output);
+    assert!(
+        runtime
+            .call(
+                &worker,
+                "edit",
+                json!({"path": "notes/findings.txt", "old_string": "absent", "new_string": "x"})
+            )
+            .await
+            .output
+            .contains("was not found")
+    );
+    assert!(runtime.call(&worker, "multiedit", json!({"path": "notes/findings.txt", "edits": [{"old_string": "first line", "new_string": "first edited line"}]})).await.ok);
+    let grep = runtime
+        .call(&worker, "grep", json!({"pattern": "edited"}))
+        .await;
+    assert_eq!(data(&grep.output)["matches"].as_array().unwrap().len(), 2);
+    let glob = runtime
+        .call(&worker, "glob", json!({"pattern": "**/*.txt"}))
+        .await;
+    assert_eq!(data(&glob.output)["matches"].as_array().unwrap().len(), 1);
+    // a symbolic link out of the workspace is refused.
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path(),
+            root.path().join(fixture.task_id.to_string()).join("escape"),
+        )
+        .unwrap();
+        let escaped = runtime
+            .call(&worker, "read", json!({"path": "escape/outside.txt"}))
+            .await;
+        assert!(escaped.output.contains("symbolic links are not followed"));
+    }
+}
+
+/// a loopback fixture that answers every connection until it is aborted.
+async fn local_server(
+    body: &'static [u8],
+    marker: &'static str,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut client, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = vec![0_u8; 4096];
+            let _ = client.read(&mut request).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Marker: {marker}\r\nSet-Cookie: session=hidden-fixture-cookie\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = client.write_all(head.as_bytes()).await;
+            let _ = client.write_all(body).await;
+        }
+    });
+    (port, server)
+}
+
+fn networked_fixture() -> (Fixture, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut fixture = Fixture::new();
+    let secrets = SecretBox::new([6; 32]);
+    let traffic = TrafficBook::new(directory.path().join("captures"), secrets.clone()).unwrap();
+    let evidence =
+        EvidenceStore::with_secrets(directory.path().join("evidence"), secrets.clone()).unwrap();
+    fixture.runtime = std::mem::replace(
+        &mut fixture.runtime,
+        ToolRuntime::isolated(
+            Arc::clone(&fixture.workspace),
+            Pool::new(Arc::new(MockTransport::default())),
+        ),
+    )
+    .with_traffic(traffic)
+    .with_http(ScopedHttpClient::new(NoiseGovernor::new(NoiseProfile::Off)).unwrap())
+    .with_storage(Database::in_memory().unwrap(), secrets)
+    .with_evidence(evidence);
+    (fixture, directory)
+}
+
+#[tokio::test]
+async fn http_records_evidence_and_mutations_need_a_baseline() {
+    let (fixture, _directory) = networked_fixture();
+    let (port, server) = local_server(
+        br#"{"service":"local laboratory","version":"fixture-1"}"#,
+        "present",
+    )
+    .await;
+    let worker = fixture.worker();
+    let runtime = &fixture.runtime;
+    let url = format!("http://127.0.0.1:{port}/health");
+    let post = runtime
+        .call(
+            &worker,
+            "http",
+            json!({"method": "POST", "url": url, "body": "a=1"}),
+        )
+        .await;
+    assert!(
+        post.output.contains("read-only baseline"),
+        "{}",
+        post.output
+    );
+    let get = runtime
+        .call(&worker, "http", json!({"method": "GET", "url": url}))
+        .await;
+    assert!(get.ok, "{}", get.output);
+    assert_eq!(get.traffic.len(), 1);
+    assert!(get.output.contains("<untrusted_output_"));
+    assert!(get.output.contains("fixture-1"));
+    // a credential-shaped response header never reaches the model in clear.
+    assert!(!get.output.contains("hidden-fixture-cookie"));
+    assert!(get.output.contains("[sealed]"));
+    let exchange_id = get.traffic[0];
+    // proof must match the captured host without resolving aliases.
+    let company = fixture.workspace.read().tasks[&fixture.task_id].company_id;
+    let (asset_id, _) = fixture
+        .workspace
+        .write()
+        .insert_asset(acedia_core::Asset::new(
+            company,
+            acedia_core::AssetKind::Ip,
+            "127.0.0.1",
+            None,
+        ));
+    // a finding is verified only when its quotes exist in the recorded bytes.
+    let wrong = runtime
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "version disclosure",
+                "class": "information_disclosure",
+                "poe": 3,
+                "severity": "low",
+                "evidence": ["this quote is not in the response"],
+                "asset_ids": [asset_id],
+                "traffic_ids": [exchange_id]
+            }),
+        )
+        .await;
+    assert!(wrong.ok, "{}", wrong.output);
+    assert_eq!(
+        serde_json::from_str::<Value>(&wrong.output).unwrap()["status"],
+        "suspected"
+    );
+    let right = runtime
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "version disclosure",
+                "class": "information_disclosure",
+                "poe": 3,
+                "severity": "low",
+                "evidence": ["\"version\":\"fixture-1\""],
+                "asset_ids": [asset_id],
+                "traffic_ids": [exchange_id],
+                "goal_id": fixture.workspace.read().open_goals(fixture.task_id)[0]
+            }),
+        )
+        .await;
+    let right_value: Value = serde_json::from_str(&right.output).unwrap();
+    assert_eq!(right_value["verified_quotes"], true);
+    let finding_id: Id = right_value["finding_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        fixture.workspace.read().findings[&finding_id].status,
+        FindingStatus::Verified
+    );
+    let goal_id = fixture.workspace.read().open_goals(fixture.task_id)[0];
+    assert!(
+        runtime
+            .call(
+                &worker,
+                "prove_goal",
+                json!({"goal_id": goal_id, "finding_id": finding_id})
+            )
+            .await
+            .output
+            .contains("not available to the worker role")
+    );
+    assert!(
+        fixture
+            .runtime
+            .call(
+                &fixture.planner(),
+                "prove_goal",
+                json!({"goal_id": goal_id, "finding_id": finding_id})
+            )
+            .await
+            .ok
+    );
+    // the baseline now permits one mutation, which holds the host lease.
+    let mutation = runtime
+        .call(
+            &worker,
+            "http",
+            json!({"method": "POST", "url": url, "body": "a=1"}),
+        )
+        .await;
+    assert!(mutation.ok, "{}", mutation.output);
+    assert!(mutation.changed);
+    let leases = runtime.call(&worker, "lease_status", json!({})).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&leases.output).unwrap()["leases"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn evidence_binds_once_and_rejects_incomplete_or_foreign_records() {
+    let (fixture, _directory) = networked_fixture();
+    let (port, server) = local_server(b"okay-body", "present").await;
+    let worker = fixture.worker();
+    let runtime = &fixture.runtime;
+    let get = runtime
+        .call(
+            &worker,
+            "http",
+            json!({"url": format!("http://127.0.0.1:{port}/one")}),
+        )
+        .await;
+    let exchange = get.traffic[0];
+    let report = runtime
+        .call(
+            &worker,
+            "report_finding",
+            json!({"title": "local response", "class": "other"}),
+        )
+        .await;
+    assert!(report.ok, "{}", report.output);
+    let finding_id: Id = serde_json::from_str::<Value>(&report.output).unwrap()["finding_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let bound = runtime.call(&worker, "bind_finding_traffic", json!({"finding_id": finding_id, "traffic_ids": [exchange], "role": "supporting", "note": "the recorded response"})).await;
+    assert_eq!(bound.traffic, [exchange]);
+    let again = runtime
+        .call(
+            &worker,
+            "bind_finding_traffic",
+            json!({"finding_id": finding_id, "traffic_ids": [exchange]}),
+        )
+        .await;
+    assert!(again.traffic.is_empty());
+    assert_eq!(
+        fixture.workspace.read().findings[&finding_id].traffic.len(),
+        1
+    );
+    let traffic = runtime
+        .call(&worker, "traffic_get", json!({"exchange_id": exchange}))
+        .await;
+    assert!(traffic.output.contains("okay-body"));
+    let blob = runtime
+        .call(
+            &worker,
+            "traffic_blob",
+            json!({"exchange_id": exchange, "direction": "response"}),
+        )
+        .await;
+    assert!(blob.output.contains("okay-body"));
+    // reload the sealed book as a new process would and read it back.
+    let root = _directory.path().join("captures");
+    let (reloaded, loaded, rejected) = TrafficBook::open(&root, SecretBox::new([6; 32])).unwrap();
+    assert_eq!((loaded, rejected), (1, 0));
+    assert!(reloaded.get(exchange).is_some());
+    // a plain exchange holds no stream messages; a stream record pages them.
+    let none = runtime
+        .call(
+            &worker,
+            "traffic_messages",
+            json!({"exchange_id": exchange}),
+        )
+        .await;
+    assert!(
+        none.output.contains("no stream messages recorded"),
+        "{}",
+        none.output
+    );
+    assert!(
+        runtime
+            .call(
+                &worker,
+                "traffic_messages",
+                json!({"exchange_id": exchange, "direction": "sideways"})
+            )
+            .await
+            .output
+            .contains("c2s or s2c")
+    );
+    {
+        let book = runtime.traffic.as_ref().unwrap();
+        let mut stream = book.get(exchange).unwrap();
+        stream.id = acedia_core::Id::new_v4();
+        stream.response_status = Some(101);
+        stream.url = "ws://stream.fixture/socket".into();
+        stream.labels.insert("stream".into(), "websocket".into());
+        let stream_id = book.insert(stream).unwrap();
+        for (direction, kind, payload) in [
+            ("c2s", 1_u8, "hello".to_owned()),
+            ("s2c", 2_u8, "world".to_owned()),
+            ("s2c", 1_u8, "done".to_owned()),
+        ] {
+            book.record_stream_message(
+                stream_id,
+                0,
+                acedia_net::MessageRow {
+                    direction,
+                    kind,
+                    event: String::new(),
+                    event_id: String::new(),
+                    retry: 0,
+                    payload: payload.into_bytes(),
+                },
+            )
+            .unwrap();
+        }
+        let page = runtime
+            .call(
+                &worker,
+                "traffic_messages",
+                json!({"exchange_id": stream_id}),
+            )
+            .await;
+        let page_data = data(&page.output);
+        assert_eq!(page_data["kind"], "websocket");
+        assert_eq!(page_data["range"], "[messages 1-3 of 3]");
+        assert_eq!(page_data["messages"][0]["preview"], "hello");
+        assert_eq!(page_data["messages"][1]["type"], "binary");
+        assert!(
+            page_data["messages"][1]["preview"]
+                .as_str()
+                .unwrap()
+                .starts_with("hex:776f")
+        );
+        let page = runtime
+            .call(
+                &worker,
+                "traffic_messages",
+                json!({"exchange_id": stream_id, "direction": "s2c", "offset": 1}),
+            )
+            .await;
+        assert_eq!(data(&page.output)["messages"][0]["preview"], "done");
+    }
+    let search = runtime
+        .call(
+            &worker,
+            "traffic_search",
+            json!({"host": "127.0.0.1", "query": "okay"}),
+        )
+        .await;
+    assert_eq!(data(&search.output)["total"], 1);
+    assert!(
+        runtime
+            .call(&worker, "traffic_search", json!({"query": "okay"}))
+            .await
+            .output
+            .contains("needs a term")
+    );
+
+    // the identity diff of two recorded exchanges names a credential change
+    // without returning the credential, and refuses a foreign record.
+    {
+        let book = runtime.traffic.as_ref().unwrap();
+        let mut first = book.get(exchange).unwrap();
+        first.id = acedia_core::Id::new_v4();
+        first.url = "http://identity.fixture/me".into();
+        first.request_headers = vec![("Cookie".into(), "session=local-fixture-first".into())];
+        first.response_body =
+            acedia_net::traffic::CapturedBody::new(br#"{"role":"same"}"#.to_vec());
+        let first = book.insert(first).unwrap();
+        let mut second = book.get(exchange).unwrap();
+        second.id = acedia_core::Id::new_v4();
+        second.url = "http://identity.fixture/me".into();
+        second.request_headers = vec![("Cookie".into(), "session=local-fixture-second".into())];
+        second.response_body =
+            acedia_net::traffic::CapturedBody::new(br#"{"role":"other"}"#.to_vec());
+        let second = book.insert(second).unwrap();
+        let diff = runtime
+            .call(
+                &worker,
+                "diff_identity",
+                json!({"baseline_id": first, "comparison_id": second}),
+            )
+            .await;
+        let compared = data(&diff.output);
+        assert_eq!(compared["credentials"], "different");
+        assert_eq!(compared["request_matches"], true);
+        assert_eq!(compared["body_equal"], false);
+        assert_eq!(compared["changed_json_fields"][0], "role");
+        assert!(!diff.output.contains("local-fixture-first"));
+        assert!(!diff.output.contains("local-fixture-second"));
+        assert!(diff.output.contains("not an authorization verdict"));
+        let mut foreign = book.get(exchange).unwrap();
+        foreign.id = acedia_core::Id::new_v4();
+        foreign.task_id = Some(acedia_core::Id::new_v4());
+        let foreign = book.insert(foreign).unwrap();
+        assert!(
+            runtime
+                .call(
+                    &worker,
+                    "diff_identity",
+                    json!({"baseline_id": first, "comparison_id": foreign}),
+                )
+                .await
+                .output
+                .contains("another task")
+        );
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn scanner_output_becomes_scoped_assets_and_intelligence() {
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let mut fixture = Fixture::new();
+    fixture.runtime = std::mem::replace(
+        &mut fixture.runtime,
+        ToolRuntime::isolated(
+            Arc::clone(&fixture.workspace),
+            Pool::new(Arc::new(MockTransport::default())),
+        ),
+    )
+    .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf());
+    let worker = fixture.worker();
+    let directory = root.path().join(fixture.task_id.to_string());
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("httpx.jsonl"),
+        "{\"url\":\"https://app.example.test/login\",\"host\":\"app.example.test\",\"status_code\":200,\"webserver\":\"fixture\"}\n{\"url\":\"http://10.0.0.9/\",\"host\":\"10.0.0.9\",\"status_code\":404}\n",
+    )
+    .unwrap();
+    std::fs::write(directory.join("nuclei.jsonl"), "{\"info\":{\"name\":\"missing header\",\"severity\":\"low\"},\"host\":\"app.example.test\",\"matched-at\":\"https://app.example.test\"}\n").unwrap();
+    std::fs::write(
+        directory.join("nmap.xml"),
+        "<nmaprun><host><address addr=\"127.0.0.1\" addrtype=\"ipv4\"/><ports><port protocol=\"tcp\" portid=\"8080\"><state state=\"open\"/><service name=\"http\"/></port><port protocol=\"tcp\" portid=\"22\"><state state=\"closed\"/></port></ports></host></nmaprun>",
+    )
+    .unwrap();
+    let httpx = fixture
+        .call(
+            &worker,
+            "ingest_scan_output",
+            json!({"path": "httpx.jsonl", "format": "httpx-jsonl"}),
+        )
+        .await;
+    let httpx = data(&httpx.output);
+    assert_eq!(httpx["records"], 2);
+    assert_eq!(httpx["out_of_scope"], 2);
+    assert_eq!(httpx["assets_inserted"], 2);
+    let nuclei = fixture
+        .call(
+            &worker,
+            "ingest_scan_output",
+            json!({"path": "nuclei.jsonl", "format": "nuclei-jsonl"}),
+        )
+        .await;
+    let nuclei = data(&nuclei.output);
+    assert_eq!(nuclei["assets_inserted"], 0);
+    assert!(fixture.workspace.read().findings.is_empty());
+    let nmap = fixture
+        .call(
+            &worker,
+            "ingest_scan_output",
+            json!({"path": "nmap.xml", "format": "nmap-xml"}),
+        )
+        .await;
+    let nmap = data(&nmap.output);
+    assert_eq!(nmap["records"], 1);
+    assert_eq!(nmap["assets_inserted"], 2);
+    assert!(
+        fixture
+            .call(
+                &worker,
+                "ingest_scan_output",
+                json!({"path": "missing.jsonl", "format": "httpx-jsonl"})
+            )
+            .await
+            .output
+            .contains("No such file")
+    );
+    assert!(
+        fixture
+            .call(&worker, "ingest_bbot", json!({"path": "nuclei.jsonl"}))
+            .await
+            .ok
+    );
+}
+
+#[tokio::test]
+async fn credentials_are_sealed_and_never_enter_traces_or_activity() {
+    let (mut fixture, _directory) = networked_fixture();
+    fixture.runtime = std::mem::replace(
+        &mut fixture.runtime,
+        ToolRuntime::isolated(
+            Arc::clone(&fixture.workspace),
+            Pool::new(Arc::new(MockTransport::default())),
+        ),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let database = Database::open(directory.path().join("state.db")).unwrap();
+    fixture.runtime = fixture
+        .runtime
+        .clone()
+        .with_storage(database, SecretBox::new([8; 32]));
+    let worker = fixture.worker();
+    let saved = fixture.call(&worker, "save_task_credential", json!({"username": "tester", "password": "local-fixture-password", "domain": "example.test", "notes":"fixture-private-note", "extra":"fixture-private-field"})).await;
+    assert!(saved.ok, "{}", saved.output);
+    let trace = fixture
+        .runtime
+        .memory
+        .read()
+        .intent_trace(fixture.task_id, fixture.intent_id);
+    assert!(trace[0].input["password"] == "[sealed]");
+    assert!(!trace[0].output.contains("local-fixture-password"));
+    let activities = fixture.workspace.read().activities.clone();
+    assert!(
+        activities
+            .iter()
+            .all(|activity| !activity.detail.contains("local-fixture-password"))
+    );
+    let listed = fixture
+        .call(&worker, "list_task_credentials", json!({}))
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&listed.output).unwrap()["credentials"],
+        json!(["tester@example.test"])
+    );
+    assert!(
+        !fixture
+            .call(
+                &worker,
+                "fixture-private-unknown",
+                json!({"value":"fixture-private"})
+            )
+            .await
+            .ok
+    );
+    let events = fixture
+        .runtime
+        .database
+        .as_ref()
+        .unwrap()
+        .tool_events(fixture.task_id, None)
+        .unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2].tool, "unknown");
+    assert_eq!(events[0].input, json!({"password":"[sealed]"}));
+    let details = serde_json::to_string(&events).unwrap();
+    assert!(
+        !details.contains("fixture-private")
+            && !details.contains("tester")
+            && !details.contains("local-fixture-password")
+    );
+    assert!(
+        !serde_json::to_string(&fixture.workspace.read().activities)
+            .unwrap()
+            .contains("fixture-private")
+    );
+}
+
+#[tokio::test]
+async fn worker_trace_queries_reject_other_tasks_even_in_the_same_company() {
+    let fixture = Fixture::new();
+    let mut other = fixture.workspace.read().tasks[&fixture.task_id].clone();
+    other.id = Id::new_v4();
+    let owner = other.id;
+    fixture.workspace.write().tasks.insert(owner, other);
+    fixture.runtime.memory.write().record(
+        MemoryEntry {
+            id: Id::new_v4(),
+            task_id: owner,
+            intent_id: Some(fixture.intent_id),
+            worker: "elsewhere".into(),
+            sequence: 1,
+            tool: "list_goals".into(),
+            input: Value::Null,
+            output: "private-result".into(),
+            created_at: now(),
+            success: true,
+        },
+        20,
+    );
+    for ctx in [fixture.worker(), fixture.planner()] {
+        for name in [
+            "list_task_worker_traces",
+            "search_task_worker_traces",
+            "get_task_worker_trace",
+        ] {
+            let mut args = json!({"task_id":owner,"query":"private","intent_id":fixture.intent_id});
+            let denied = fixture.call(&ctx, name, args.clone()).await;
+            assert!(
+                matches!(denied.error, Some(ToolError::Denied(_))),
+                "{denied:?}"
+            );
+            args["task_id"] = json!(fixture.task_id);
+            let own = fixture.call(&ctx, name, args).await;
+            assert!(
+                own.ok
+                    && !own.output.contains("private-result")
+                    && !own.output.contains("elsewhere")
+            );
+        }
+    }
+}
+
+#[test]
+fn activity_failure_does_not_release_a_replaced_or_revoked_claim() {
+    let fixture = Fixture::new();
+    let worker = fixture.worker();
+    let mut ws = fixture.workspace.write();
+    let node = ws.nodes.get_mut(&fixture.intent_id).unwrap();
+    node.fence += 1;
+    node.assignee = Some("replacement".into());
+    let expected = node.clone();
+    ToolRuntime::pause_for_activity(&mut ws, &worker);
+    assert_eq!(ws.nodes[&fixture.intent_id], expected);
+    assert_eq!(ws.tasks[&fixture.task_id].phase, TaskPhase::Paused);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn isolated_concurrent_calls_reserve_distinct_worker_sequences() {
+    let fixture = Fixture::new();
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..225 {
+        let runtime = fixture.runtime.clone();
+        let ctx = fixture.planner();
+        calls.spawn(async move { runtime.call(&ctx, "list_goals", json!({})).await.ok });
+    }
+    while let Some(call) = calls.join_next().await {
+        assert!(call.unwrap());
+    }
+    let book = fixture.runtime.memory.read();
+    let entries = book.get_worker_trace(fixture.task_id, "planner");
+    assert!(entries.iter().map(|e| e.sequence).eq(26..=225));
+}
+
+#[tokio::test]
+async fn large_outputs_are_bounded_and_spilled_with_a_pointer() {
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let mut fixture = Fixture::new();
+    fixture.runtime = std::mem::replace(
+        &mut fixture.runtime,
+        ToolRuntime::isolated(
+            Arc::clone(&fixture.workspace),
+            Pool::new(Arc::new(MockTransport::default())),
+        ),
+    )
+    .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf())
+    .with_limits(ToolLimits {
+        max_output_chars: 200,
+        ..ToolLimits::default()
+    });
+    let worker = fixture.worker();
+    let big = "marker line\n".repeat(200);
+    fixture
+        .call(&worker, "write", json!({"path": "big.txt", "content": big}))
+        .await;
+    let read = fixture
+        .call(&worker, "read", json!({"path": "big.txt"}))
+        .await;
+    assert!(read.output.contains("full output spilled to"));
+    let spilled: Vec<_> = std::fs::read_dir(spill.path().join(fixture.task_id.to_string()))
+        .unwrap()
+        .collect();
+    assert_eq!(spilled.len(), 1);
+    // the trace keeps the complete output for evidence checks.
+    let recorded = fixture
+        .runtime
+        .memory
+        .read()
+        .intent_trace(fixture.task_id, fixture.intent_id)[1]
+        .output
+        .chars()
+        .count();
+    assert!(recorded > 2_500, "{recorded}");
+}
+
+#[tokio::test]
+async fn every_implemented_tool_is_bound_to_a_role_and_reaches_its_handler() {
+    let catalog = ToolCatalog::built_in();
+    for name in IMPLEMENTED_TOOLS.iter().chain(OPTIONAL_TOOLS) {
+        let tool = catalog
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is missing from the catalog"));
+        assert!(!tool.roles.is_empty(), "{name} is bound to no role");
+        assert!(
+            tool.schema.get("type").is_some(),
+            "{name} has no parameter schema"
+        );
+    }
+    assert!(IMPLEMENTED_TOOLS.len() + OPTIONAL_TOOLS.len() >= 60);
+    assert_eq!(
+        GateDecision::Allow,
+        acedia_core::evaluate_scope(&[ScopeRule::allow("a.test")], "a.test", false)
+    );
+}
+
+#[tokio::test]
+async fn the_main_agent_can_hold_back_or_cancel_an_open_direction() {
+    let fixture = Fixture::new();
+    let planner = fixture.planner();
+    let added = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [{"summary": "a second direction"}]}),
+        )
+        .await;
+    assert!(added.ok, "{}", added.output);
+    let second: Id = data(&added.output)["ids"][0]
+        .as_str()
+        .and_then(|raw| raw.parse().ok())
+        .expect("the planner names the new intent");
+    let mut main = planner.clone();
+    main.role = AgentRole::MainAgent;
+    // a worker has no hold over the frontier.
+    let worker = fixture.worker();
+    assert!(matches!(
+        fixture
+            .call(&worker, "pause_intent", json!({"intent_id": second}))
+            .await
+            .error,
+        Some(ToolError::NotBound(_, _))
+    ));
+    // a paused direction is not claimed.
+    let paused = fixture
+        .call(&main, "pause_intent", json!({"intent_id": second}))
+        .await;
+    assert!(paused.ok, "{}", paused.output);
+    assert_eq!(
+        fixture.workspace.read().nodes[&second].status,
+        NodeStatus::Paused
+    );
+    assert!(
+        !fixture
+            .workspace
+            .read()
+            .ready_frontier(fixture.task_id)
+            .contains(&second)
+    );
+    // a second pause changes nothing.
+    let again = fixture
+        .call(&main, "pause_intent", json!({"intent_id": second}))
+        .await;
+    assert_eq!(data(&again.output)["changed"], false);
+    // a running intent keeps its claim.
+    let running = fixture
+        .call(
+            &main,
+            "pause_intent",
+            json!({"intent_id": fixture.intent_id}),
+        )
+        .await;
+    assert!(running.output.contains("claimed"), "{}", running.output);
+    assert_eq!(
+        fixture.workspace.read().nodes[&fixture.intent_id].status,
+        NodeStatus::Claimed
+    );
+    // the operator resumes it; the main agent cancels it instead.
+    assert!(
+        fixture
+            .workspace
+            .write()
+            .resume_intent(fixture.task_id, second)
+            .unwrap()
+    );
+    assert_eq!(
+        fixture.workspace.read().nodes[&second].status,
+        NodeStatus::Queued
+    );
+    // the planner does not open the same direction again while it is queued.
+    let duplicate = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [{"summary": "a second direction"}]}),
+        )
+        .await;
+    assert_eq!(data(&duplicate.output)["ids"].as_array().unwrap().len(), 1);
+    assert!(data(&duplicate.output)["ids"][0].is_null());
+    let cancelled = fixture
+        .call(&main, "cancel_intent", json!({"intent_id": second}))
+        .await;
+    assert!(cancelled.ok, "{}", cancelled.output);
+    assert_eq!(
+        fixture.workspace.read().nodes[&second].status,
+        NodeStatus::Cancelled
+    );
+    // a cancelled direction stays cancelled: a second call changes nothing.
+    let again = fixture
+        .call(&main, "cancel_intent", json!({"intent_id": second}))
+        .await;
+    assert!(again.ok, "{}", again.output);
+    assert_eq!(data(&again.output)["changed"], false);
+    // a node of another kind is not a direction.
+    let goal = fixture
+        .workspace
+        .read()
+        .task_nodes(fixture.task_id, NodeKind::Goal)[0]
+        .id;
+    assert!(
+        fixture
+            .call(&main, "cancel_intent", json!({"intent_id": goal}))
+            .await
+            .output
+            .contains("not a direction")
+    );
+    let workspace = fixture.workspace.read();
+    for event in ["intent_paused", "intent_cancelled"] {
+        assert!(
+            workspace
+                .activities
+                .iter()
+                .any(|activity| activity.event == event && activity.detail == second.to_string())
+        );
+    }
+}

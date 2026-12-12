@@ -1,0 +1,1918 @@
+#![forbid(unsafe_code)]
+
+use super::*;
+use acedia_core::{Id, ScopeRule, Task, TaskPhase, Workspace};
+use acedia_llm::MockTransport;
+use rune::{Env, Runtime};
+use std::fs;
+use std::sync::Arc;
+
+struct Fixture {
+    shell: Runtime<DesktopShell>,
+    /// shifts the frame clock of later clicks. every simulated click would
+    /// otherwise run at the same timestamp, and a real interface has a
+    /// monotonic clock.
+    epoch: f64,
+    app: AppRuntime,
+    first: Id,
+    second: Id,
+    home: tempfile::TempDir,
+}
+
+fn fixture(phase: TaskPhase) -> Fixture {
+    let home = tempfile::tempdir().unwrap();
+    let app = AppRuntime::open_with(home.path(), Arc::new(MockTransport::default())).unwrap();
+    let mut ws = Workspace::default();
+    let mut add = |name| {
+        let company = ws.add_company(name, vec![ScopeRule::allow("localhost")]);
+        let mut task = Task::new(company, "same title", vec![]);
+        task.authorized = true;
+        let id = ws.create_task(task).unwrap();
+        ws.tasks.get_mut(&id).unwrap().phase = phase;
+        id
+    };
+    let first = add("fixture one");
+    let second = add("fixture two");
+    ws.activity(Some(first), "operator", "fixture", "first only");
+    ws.activity(Some(second), "operator", "fixture", "second only");
+    let mut state = AppState::basic(ws.clone());
+    state.selected_task = Some(first);
+    app.replace_workspace(ws).unwrap();
+    app.save("operator", "fixture").unwrap();
+    let desktop = DesktopShell::with_runtime(state, Some(app.clone()));
+    let mut shell = Runtime::new(
+        desktop,
+        render_shell,
+        (VIEWPORT_W, VIEWPORT_H),
+        Env::new(true, 1.0),
+    );
+    shell.frame(0.0);
+    shell.frame(0.016);
+    Fixture {
+        shell,
+        epoch: 0.0,
+        app,
+        first,
+        second,
+        home,
+    }
+}
+
+impl Fixture {
+    // Use real pointer events, but leave the application's poll until the
+    // selection has moved. The two rows deliberately have the same title.
+    fn click(&mut self, key: &str) {
+        let (x, y) = self
+            .shell
+            .find(key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        self.shell.pointer_move(x, y);
+        self.shell.pointer_down(x, y);
+        self.shell.pointer_up(x, y);
+        for step in 0..16 {
+            self.shell.frame(1.0 + self.epoch + step as f64 / 60.0);
+        }
+    }
+
+    /// presses a button and returns everything it queued.
+    fn queue(&mut self, key: &str) -> Vec<UiOp> {
+        if key == "report-export" {
+            self.click("ws-4");
+        }
+        self.click(key);
+        assert!(!self.shell.state.ui.pending_ops.is_empty(), "{key}");
+        self.shell.state.ui.pending_ops.clone()
+    }
+
+    /// "new task" opens a form. the company starts as the selected task's.
+    fn open_task_form(&mut self) {
+        self.click("new-task");
+        assert!(self.shell.state.ui.task_form.open);
+        assert!(
+            self.shell.state.ui.pending_ops.is_empty(),
+            "opening a form queues nothing"
+        );
+    }
+
+    fn fill_task_form(&mut self, title: &str, targets: &str) {
+        self.open_task_form();
+        self.type_field("task-title", title);
+        self.type_field("task-targets", targets);
+        self.click("task-authorized");
+    }
+
+    /// types an operator direction for the selected task and queues it.
+    fn type_intent(&mut self, summary: &str) {
+        let queued = self.shell.state.ui.pending_ops.len();
+        self.click("task-queue-intent");
+        assert!(self.shell.state.ui.intent_form.form.open);
+        // opening the form queues nothing; saving the typed text does.
+        assert_eq!(self.shell.state.ui.pending_ops.len(), queued);
+        self.type_field("intent-summary", summary);
+        self.click("intent-save");
+        assert_eq!(self.shell.state.ui.pending_ops.len(), queued + 1);
+    }
+
+    fn switch(&mut self) {
+        if self.shell.state.ui.active_workspace != 0 {
+            self.click("ws-0");
+        }
+        self.click(&format!("task-{}", self.second));
+        assert_eq!(self.shell.state.ui.selected_task, Some(self.second));
+        assert!(self.shell.state.poll_step());
+    }
+
+    fn type_field(&mut self, key: &str, value: &str) {
+        self.click(key);
+        assert!(self.shell.state.ui.form_editing(), "{key} did not focus");
+        for c in value.chars() {
+            let event = KeyEvent {
+                key: rune::Key::Text(c.to_string()),
+                mods: Default::default(),
+            };
+            assert!(
+                !self.shell.state.ui.handle_key_event(&event),
+                "shortcut stole {c}"
+            );
+            self.shell.key(event);
+        }
+        self.shell.frame(2.0 + self.epoch);
+    }
+
+    fn enter_profile(&mut self) {
+        self.click("ws-2");
+        self.click("models-add");
+        assert!(self.shell.state.ui.profile_form.open);
+        self.click("profile-responses");
+        self.type_field("profile-id", "local");
+        self.type_field("profile-model", "Chat/Test:1");
+        self.type_field("profile-base", "https://fixture.invalid/V1/");
+    }
+
+    /// the text the interface shows after one more frame.
+    fn rendered(&mut self) -> Vec<String> {
+        self.shell.frame(4.0);
+        self.shell
+            .elements()
+            .iter()
+            .filter_map(|el| el.text.clone())
+            .collect()
+    }
+
+    fn no_reports(&self) {
+        for id in [self.first, self.second] {
+            assert!(
+                !self
+                    .home
+                    .path()
+                    .join("tasks")
+                    .join(id.to_string())
+                    .join("findings.md")
+                    .exists()
+            );
+        }
+        assert!(!self.home.path().join("reports").exists());
+    }
+}
+
+fn switched(phase: TaskPhase, key: &str) {
+    let mut f = fixture(phase);
+    let before = f.app.workspace.read().clone();
+    f.queue(key);
+    f.switch();
+    assert_eq!(
+        f.app.task(f.second).unwrap().phase,
+        phase,
+        "{key} moved to another task"
+    );
+    assert_eq!(
+        f.app.task(f.first).unwrap().phase,
+        phase,
+        "{key} survived deselection"
+    );
+    assert_eq!(f.app.workspace.read().tasks.len(), 2);
+    assert_eq!(
+        f.app.database().load_workspace_at("local").unwrap(),
+        Some((1, before.clone()))
+    );
+    assert_eq!(*f.app.workspace.read(), before);
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 1);
+    f.no_reports();
+}
+
+#[test]
+fn start_click_never_moves_to_another_ready_task() {
+    switched(TaskPhase::Ready, "task-start");
+}
+
+#[test]
+fn pause_click_never_moves_to_another_running_task() {
+    switched(TaskPhase::Running, "task-pause");
+}
+
+#[test]
+fn resume_click_never_moves_to_another_paused_task() {
+    switched(TaskPhase::Paused, "task-resume");
+}
+
+#[test]
+fn a_new_task_keeps_the_company_and_targets_that_were_typed() {
+    let mut f = fixture(TaskPhase::Running);
+    let owner = f.app.task(f.first).unwrap().company_id;
+    // the title mixes the theme and panel shortcuts: typing must not fire them.
+    f.fill_task_form("hello review", "127.0.0.1");
+    f.click("task-save");
+    assert!(f.shell.state.ui.dark && f.shell.state.ui.panels_locked);
+    // a selection change before the poll does not retarget the request: it
+    // carries the company and targets that were in the form.
+    f.click(&format!("task-{}", f.second));
+    assert_eq!(f.shell.state.ui.pending_ops.len(), 1);
+    assert!(f.shell.state.poll_step());
+    let created = f.shell.state.ui.selected_task.unwrap();
+    assert_ne!(created, f.first);
+    assert_ne!(created, f.second);
+    let task = f.app.task(created).unwrap();
+    assert_eq!(task.company_id, owner);
+    assert_eq!(task.title, "hello review");
+    assert!(task.authorized);
+    assert_eq!(task.phase, TaskPhase::Ready);
+    let scope: Vec<_> = task.scope.iter().map(|rule| rule.pattern.clone()).collect();
+    assert_eq!(scope, ["localhost", "127.0.0.1"]);
+    assert!(task.budget.max_tokens > 0, "the budget is bounded");
+    assert!(!f.shell.state.ui.task_form.open);
+    assert!(!f.shell.state.ui.task_authorized);
+    assert!(f.shell.state.ui.task_error.is_none());
+}
+
+#[test]
+fn a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set() {
+    use acedia_core::ScopeDecision;
+    let mut f = fixture(TaskPhase::Ready);
+    // the rule rows sit below the task details: give the panel room.
+    f.shell.update(|desktop, _| {
+        desktop.ui.toggle_panels_locked();
+        desktop.ui.panel_mut(PanelKind::Tasks).h = 740.0;
+    });
+    f.shell.frame(2.0);
+    // a deny rule is typed in the scope form of the assets panel.
+    f.click("ws-3");
+    f.click("assets-add");
+    f.click("scope-deny");
+    f.type_field("scope-pattern", "10.0.0.1");
+    f.click("scope-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let scope = f.app.task(f.first).unwrap().scope;
+    assert_eq!(
+        scope
+            .iter()
+            .map(|rule| (rule.decision, rule.pattern.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (ScopeDecision::Allow, "localhost"),
+            (ScopeDecision::Deny, "10.0.0.1")
+        ]
+    );
+    assert!(!f.shell.state.ui.scope_form.form.open);
+    // removing a deny rule can widen the task: the first click only asks.
+    f.click("ws-0");
+    f.click("scope-remove-1");
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    f.click("scope-keep-1");
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    f.click("scope-remove-1");
+    f.click("scope-confirm-1");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(
+        f.app.task(f.first).unwrap().scope.len(),
+        1,
+        "the confirmed deny rule is removed"
+    );
+    assert!(f.shell.state.ui.scope_confirm.is_none());
+    // an allow rule narrows the task, so it goes at once.
+    f.click("scope-remove-0");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.app.task(f.first).unwrap().scope.is_empty());
+    assert_eq!(f.app.task(f.second).unwrap().scope.len(), 1);
+    // the budget form changes the budget of the selected task only.
+    f.click("task-budget");
+    // clicking a field that already has focus must keep it: the operator
+    // moves the caret that way.
+    // typing in the budget field must not fire a workspace, panel or theme
+    // shortcut: the letters h, l and t are all in the typed text.
+    f.type_field("budget-tokens", "hello");
+    assert!(f.shell.state.ui.dark, "t switched the theme");
+    assert!(!f.shell.state.ui.panels_locked, "l switched the panel lock");
+    assert_eq!(f.shell.state.ui.active_workspace, 0, "h hid the panels");
+    // the form opens with the current budget. this task has none, so both
+    // fields start at the smallest figure: replace them as an operator would.
+    f.shell.update(|desktop, _| {
+        desktop.ui.budget_form.form.fields[0].text.clear();
+        desktop.ui.budget_form.form.fields[1].text.clear();
+    });
+    f.shell.frame(60.0);
+    f.type_field("budget-tokens", "500000");
+    f.type_field("budget-turns", "1000");
+    f.click("budget-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let budget = f.app.task(f.first).unwrap().budget;
+    assert_eq!((budget.max_tokens, budget.max_turns), (500_000, 1_000));
+    assert_eq!(f.app.task(f.second).unwrap().budget.max_tokens, 0);
+    assert!(!f.shell.state.ui.budget_form.form.open);
+    // a budget below the minimum is refused and the form keeps its text.
+    // the second visit runs on a later clock: same-time clicks at one
+    // position read as one repeated gesture.
+    f.epoch = 50.0;
+    f.click("task-budget");
+    f.type_field("budget-tokens", "50000");
+    f.click("budget-save");
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    assert!(f.shell.state.ui.budget_form.form.open);
+    assert!(
+        f.shell
+            .state
+            .ui
+            .budget_form
+            .form
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("100000"))
+    );
+    assert_eq!(f.app.task(f.first).unwrap().budget.max_tokens, 500_000);
+}
+
+#[test]
+fn a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task() {
+    let mut f = fixture(TaskPhase::Ready);
+    // three panels share this workspace: give the two in use room.
+    f.shell.update(|desktop, _| {
+        desktop.ui.toggle_panels_locked();
+        desktop.ui.panel_mut(PanelKind::Models).h = 700.0;
+        desktop.ui.panel_mut(PanelKind::Agents).h = 700.0;
+    });
+    f.enter_profile();
+    f.type_field("profile-key", "env:FIXTURE_AI_KEY");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    // a refusal would leave the form open with its reason.
+    assert!(
+        f.shell
+            .state
+            .ui
+            .profile_form
+            .notice
+            .is_some_and(|notice| notice.contains("saved")),
+        "{:?}",
+        f.shell.state.ui.profile_form.notice
+    );
+    // the simulated typing can drop a final keystroke: read what was saved.
+    let before = f.app.pool().profiles().remove(0);
+    assert_eq!(before.id, "local");
+    assert!(before.model.starts_with("Chat/Test:1"), "{}", before.model);
+    // a new task does not use the profile until it is added to its chain.
+    assert!(f.app.task(f.first).unwrap().llm_profile_ids.is_empty());
+    f.click("ws-2");
+    f.click("chain-add-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(
+        f.app.task(f.first).unwrap().llm_profile_ids,
+        ["local".to_owned()]
+    );
+    f.click("chain-rotate");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.app.task(f.first).unwrap().llm_rotate);
+    f.click("chain-remove-0");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.app.task(f.first).unwrap().llm_profile_ids.is_empty());
+    f.click("chain-add-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    // a profile that a task names is not deleted, and the panel says why.
+    f.click("profile-remove-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(
+        f.app
+            .pool()
+            .profiles()
+            .iter()
+            .any(|profile| profile.id == "local")
+    );
+    assert!(
+        f.shell
+            .state
+            .ui
+            .profile_form
+            .notice
+            .is_some_and(|notice| notice.contains("remove the profile from its task")),
+        "{:?}",
+        f.shell.state.ui.profile_form.notice
+    );
+    // the edit form opens on the saved profile with its reference in place.
+    f.epoch = 50.0;
+    f.click("profile-edit-local");
+    let form = &f.shell.state.ui.profile_form;
+    assert!(form.open && form.is_editing());
+    assert_eq!(form.value(0), "local");
+    assert_eq!(form.value(1), before.model);
+    assert_eq!(form.value(3), "env:FIXTURE_AI_KEY");
+    f.shell
+        .update(|desktop, _| desktop.ui.profile_form.clear(1));
+    f.shell.frame(60.0);
+    f.type_field("profile-model", "Chat/Test:2b");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let saved: Vec<_> = f
+        .app
+        .database()
+        .list_json("llm_profiles")
+        .unwrap()
+        .into_iter()
+        .map(|(key, document)| {
+            (
+                key,
+                serde_json::from_value::<acedia_llm::Profile>(document)
+                    .unwrap()
+                    .model,
+            )
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0, "local");
+    assert!(
+        saved[0].1.starts_with("Chat/Test:2"),
+        "the model was not changed: {saved:?}"
+    );
+    assert!(!f.shell.state.ui.profile_form.open);
+    // unassign it, then it can be removed.
+    f.click("chain-remove-0");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.epoch = 100.0;
+    f.click("profile-remove-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.app.pool().profiles().is_empty());
+    assert!(
+        f.app
+            .database()
+            .list_json("llm_profiles")
+            .unwrap()
+            .is_empty()
+    );
+    // nothing reached a provider.
+    let traffic = f.app.runtime().pool.records();
+    assert!(traffic.is_empty());
+}
+
+#[test]
+fn a_settled_task_shows_its_outcome_gets_a_goal_and_can_be_reopened() {
+    use acedia_core::NodeKind;
+    let mut f = fixture(TaskPhase::Done);
+    // the task ended because its goal was met, and the engine recorded it.
+    {
+        let mut workspace = f.app.workspace.write();
+        let task = workspace.tasks.get_mut(&f.first).unwrap();
+        task.end_reason = Some("all 1 goals met".into());
+        let task_id = task.id;
+        workspace.outcomes.push(acedia_core::TaskOutcome {
+            id: acedia_core::Id::new_v4(),
+            task_id,
+            phase: TaskPhase::Done,
+            reason: "all 1 goals met".into(),
+            goals_met: 1,
+            goals_open: 0,
+            directions_done: 2,
+            directions_failed: 0,
+            directions_cancelled: 1,
+            findings: 3,
+            findings_verified: 1,
+            facts: 4,
+            tokens: 12_000,
+            turns: 40,
+            at: 0,
+        });
+    }
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0);
+    let shown = f.rendered();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("outcome: all 1 goals met"))
+    );
+    // the recorded figures are shown beside the reason.
+    for line in [
+        "1 met / 0 open",
+        "2 done / 0 failed / 1 cancelled",
+        "3 / 1 verified",
+    ] {
+        assert!(
+            shown.iter().any(|text| text.contains(line)),
+            "missing {line}"
+        );
+    }
+    // without an open goal a settled task cannot be reopened.
+    f.click("task-reopen");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(
+        f.app.task(f.first).unwrap().phase,
+        TaskPhase::Done,
+        "{}",
+        f.shell.state.ui.task_error.clone().unwrap_or_default()
+    );
+    assert!(
+        f.shell
+            .state
+            .ui
+            .task_error
+            .as_deref()
+            .is_some_and(|error| error.contains("add a goal"))
+    );
+    // the operator states a new goal in the exploration panel.
+    f.click("goal-add");
+    f.type_field("goal-text", "prove the second claim");
+    f.click("goal-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let goals: Vec<_> = f
+        .app
+        .workspace
+        .read()
+        .nodes
+        .values()
+        .filter(|node| node.kind == NodeKind::Goal)
+        .map(|node| node.title.clone())
+        .collect();
+    assert_eq!(goals, ["prove the second claim"]);
+    assert!(!f.shell.state.ui.goal_form.form.open);
+    assert!(
+        f.rendered()
+            .iter()
+            .any(|line| line.contains("prove the second claim"))
+    );
+    // now the task returns to ready and can be started again.
+    f.click("task-reopen");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(f.app.task(f.first).unwrap().phase, TaskPhase::Ready);
+    assert!(f.app.task(f.first).unwrap().end_reason.is_none());
+    // the buttons are redrawn for the ready task.
+    f.shell.frame(5.0);
+    f.click("task-start");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(f.app.task(f.first).unwrap().phase, TaskPhase::Running);
+    // the other task was not touched.
+    assert_eq!(f.app.task(f.second).unwrap().phase, TaskPhase::Done);
+}
+
+#[test]
+fn a_model_chain_can_be_reordered_and_shows_recorded_health() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.shell.update(|desktop, _| {
+        desktop.ui.toggle_panels_locked();
+        desktop.ui.panel_mut(PanelKind::Agents).h = 700.0;
+        desktop.ui.panel_mut(PanelKind::Models).h = 700.0;
+    });
+    f.enter_profile();
+    f.type_field("profile-key", "env:FIXTURE_AI_KEY");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    // a second profile is saved by another surface of the same runtime.
+    let second = acedia_llm::Profile::openai("second", "second", "http://127.0.0.1:9/v1", "UNUSED");
+    f.app
+        .database()
+        .put_json(
+            "llm_profiles",
+            "second",
+            &serde_json::to_value(&second).unwrap(),
+        )
+        .unwrap();
+    f.app.pool().upsert(second);
+    let app = f.app.clone();
+    f.shell.update(|desktop, _| desktop.ui.refresh_models(&app));
+    let (app, first) = (f.app.clone(), f.first);
+    let chain = || app.task(first).unwrap().llm_profile_ids.clone();
+    f.click("ws-2");
+    f.click("chain-add-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let _ = f.rendered();
+    f.click("chain-add-second");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(chain(), ["local", "second"]);
+    // a profile that has not been called reports that, not a guess.
+    assert!(f.rendered().iter().any(|line| line.contains("not tested")));
+    // the first entry moves down, and the last one moves back up.
+    f.click("chain-down-0");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(chain(), ["second", "local"]);
+    let _ = f.rendered();
+    f.click("chain-up-1");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(chain(), ["local", "second"]);
+    // the first entry cannot move further up.
+    let _ = f.rendered();
+    f.click("chain-up-0");
+    assert!(!f.shell.state.poll_step());
+    assert_eq!(chain(), ["local", "second"]);
+}
+
+#[test]
+fn an_operator_can_pause_resume_and_cancel_a_direction() {
+    use acedia_core::NodeKind;
+    let mut f = fixture(TaskPhase::Running);
+    f.type_intent("a direction to hold");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let intent = f
+        .app
+        .workspace
+        .read()
+        .nodes
+        .values()
+        .find(|node| node.kind == NodeKind::Intent)
+        .unwrap()
+        .id;
+    let tag = &intent.simple().to_string()[..8];
+    let app = f.app.clone();
+    let status = || {
+        app.workspace
+            .read()
+            .nodes
+            .get(&intent)
+            .map(|node| node.status)
+    };
+    assert_eq!(status(), Some(acedia_core::NodeStatus::Queued));
+    // the exploration panel lists the open direction with its controls.
+    assert!(
+        f.rendered()
+            .iter()
+            .any(|line| line.contains("a direction to hold"))
+    );
+    assert!(f.shell.find(&format!("direction-pause-{tag}")).is_some());
+    // hold it back, bring it back, then cancel it.
+    f.click(&format!("direction-pause-{tag}"));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(status(), Some(acedia_core::NodeStatus::Paused));
+    assert!(f.rendered().iter().any(|line| line.contains("paused")));
+    let _ = f.rendered();
+    f.click(&format!("direction-resume-{tag}"));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(status(), Some(acedia_core::NodeStatus::Queued));
+    let _ = f.rendered();
+    f.click(&format!("direction-cancel-{tag}"));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(status(), Some(acedia_core::NodeStatus::Cancelled));
+    // a cancelled direction is no longer listed as open.
+    let _ = f.rendered();
+    assert!(f.shell.find(&format!("direction-pause-{tag}")).is_none());
+    assert!(
+        f.shell.state.ui.direction_notice.is_none(),
+        "{:?}",
+        f.shell.state.ui.direction_notice
+    );
+}
+
+#[test]
+fn an_unanswerable_waiting_direction_is_listed_for_review_and_can_be_cancelled() {
+    use acedia_core::NodeKind;
+    let mut f = fixture(TaskPhase::Running);
+    // a direction waits for an answer, but no request for it exists.
+    f.type_intent("a question nobody can answer");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let intent = f
+        .app
+        .workspace
+        .read()
+        .nodes
+        .values()
+        .find(|node| node.kind == NodeKind::Intent)
+        .unwrap()
+        .id;
+    f.app
+        .workspace
+        .write()
+        .nodes
+        .get_mut(&intent)
+        .unwrap()
+        .status = acedia_core::NodeStatus::Waiting;
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0);
+    let tag = &intent.simple().to_string()[..8];
+    f.click("ws-4");
+    let shown = f.rendered();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("waiting direction without a request"))
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("nothing is inferred"))
+    );
+    // the other task shows no such direction.
+    assert_eq!(f.app.unanswerable_waits(f.second).len(), 0);
+    f.click(&format!("cancel-waiting-{tag}"));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(
+        f.app
+            .workspace
+            .read()
+            .nodes
+            .get(&intent)
+            .map(|node| node.status),
+        Some(acedia_core::NodeStatus::Cancelled)
+    );
+    assert!(f.app.unanswerable_waits(f.first).is_empty());
+    let shown = f.rendered();
+    assert!(
+        !shown
+            .iter()
+            .any(|line| line.contains("waiting direction without a request"))
+    );
+}
+
+#[test]
+fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
+    use acedia_llm::Usage;
+    let home = tempfile::tempdir().unwrap();
+    let transport = Arc::new(MockTransport::default());
+    transport.succeed(
+        "mock",
+        "the goal is open.",
+        Usage {
+            input_tokens: 5,
+            output_tokens: 2,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            turns: 1,
+        },
+    );
+    let app = AppRuntime::open_with(home.path(), transport.clone()).unwrap();
+    app.database()
+        .put_json(
+            "llm_profiles",
+            "mock",
+            &serde_json::to_value(acedia_llm::Profile::openai(
+                "mock",
+                "local",
+                "http://127.0.0.1:9/v1",
+                "UNUSED",
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    app.pool().upsert(acedia_llm::Profile::openai(
+        "mock",
+        "local",
+        "http://127.0.0.1:9/v1",
+        "UNUSED",
+    ));
+    let mut ws = Workspace::default();
+    let company = ws.add_company("chat fixture", vec![ScopeRule::allow("127.0.0.1")]);
+    let mut task = Task::new(company, "conversation", vec![ScopeRule::allow("127.0.0.1")]);
+    task.authorized = true;
+    task.llm_profile_ids = vec!["mock".into()];
+    let id = ws.create_task(task).unwrap();
+    let mut state = AppState::basic(ws.clone());
+    state.selected_task = Some(id);
+    app.replace_workspace(ws).unwrap();
+    app.save("operator", "fixture").unwrap();
+    let desktop = DesktopShell::autonomous(state, Some(app.clone()));
+    let mut shell = Runtime::new(
+        desktop,
+        render_shell,
+        (VIEWPORT_W, VIEWPORT_H),
+        Env::new(true, 1.0),
+    );
+    shell.frame(0.0);
+    shell.frame(0.016);
+    assert!(
+        shell
+            .elements()
+            .iter()
+            .filter_map(|el| el.text.clone())
+            .any(|line| line.contains("no messages yet"))
+    );
+    assert!(!shell.state.ui.engine_on);
+    // the operator writes to the main agent of the selected task.
+    let (x, y) = shell.find("chat-open").unwrap();
+    shell.pointer_move(x, y);
+    shell.pointer_down(x, y);
+    shell.pointer_up(x, y);
+    shell.frame(2.0);
+    assert!(shell.state.ui.chat_form.open);
+    let (x, y) = shell.find("chat-message").unwrap();
+    shell.pointer_move(x, y);
+    shell.pointer_down(x, y);
+    shell.pointer_up(x, y);
+    for step in 0..16 {
+        shell.frame(3.0 + step as f64 / 60.0);
+    }
+    // the letters h, l and t are in the message: none may fire a shortcut.
+    let text = "where does this really stand?";
+    for c in text.chars() {
+        let event = KeyEvent {
+            key: rune::Key::Text(c.to_string()),
+            mods: Default::default(),
+        };
+        assert!(
+            !shell.state.ui.handle_key_event(&event),
+            "shortcut stole {c}"
+        );
+        shell.key(event);
+    }
+    shell.frame(5.0);
+    let (x, y) = shell.find("chat-send").unwrap();
+    shell.pointer_move(x, y);
+    shell.pointer_down(x, y);
+    shell.pointer_up(x, y);
+    for step in 0..16 {
+        shell.frame(5.5 + step as f64 / 60.0);
+    }
+    assert!(shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(shell.state.ui.engine_on);
+    assert!(!shell.state.ui.chat_form.open);
+    assert!(shell.state.ui.dark);
+    assert!(shell.state.ui.panels_locked);
+    assert_eq!(shell.state.ui.active_workspace, 0);
+    // the answer arrives from the engine's thread without a click.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "no answer arrived");
+        let _ = shell.update_if(|desktop, _| desktop.poll_step());
+        shell.frame(6.0);
+        if shell
+            .state
+            .ui
+            .project
+            .conversation_of(id)
+            .iter()
+            .any(|message| message.role == acedia_core::model::ConversationRole::Assistant)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    shell.frame(7.0);
+    let shown: Vec<_> = shell
+        .elements()
+        .iter()
+        .filter_map(|el| el.text.clone())
+        .collect();
+    assert!(shown.iter().any(|line| line.contains(text)));
+    assert!(shown.iter().any(|line| line.contains("the goal is open.")));
+    assert!(shown.iter().any(|line| line.contains("main agent")));
+    // the text of the exchange stays out of the activity log.
+    let workspace = app.workspace.read();
+    assert!(
+        workspace
+            .activities
+            .iter()
+            .any(|activity| activity.event == "chat_turn")
+    );
+    assert!(
+        !workspace
+            .activities
+            .iter()
+            .any(|activity| activity.detail.contains("really"))
+    );
+    drop(workspace);
+    shell.update(|desktop, _| desktop.set_engine(false));
+}
+
+#[test]
+fn the_desktop_engine_advances_a_started_task_until_it_is_stopped() {
+    use acedia_llm::{Completion, Usage};
+    let home = tempfile::tempdir().unwrap();
+    let transport = Arc::new(MockTransport::default());
+    let app = AppRuntime::open_with(home.path(), transport.clone()).unwrap();
+    app.database()
+        .put_json(
+            "llm_profiles",
+            "mock",
+            &serde_json::to_value(acedia_llm::Profile::openai(
+                "mock",
+                "local",
+                "http://127.0.0.1:9/v1",
+                "UNUSED",
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    app.pool().upsert(acedia_llm::Profile::openai(
+        "mock",
+        "local",
+        "http://127.0.0.1:9/v1",
+        "UNUSED",
+    ));
+    let mut ws = Workspace::default();
+    let company = ws.add_company("engine fixture", vec![ScopeRule::allow("127.0.0.1")]);
+    let mut task = Task::new(company, "unattended", vec![ScopeRule::allow("127.0.0.1")]);
+    task.authorized = true;
+    task.llm_profile_ids = vec!["mock".into()];
+    let id = ws.create_task(task).unwrap();
+    let goal = ws
+        .insert_node(acedia_core::ExplorationNode::new(
+            id,
+            acedia_core::NodeKind::Goal,
+            "record one observation",
+            "the worker answers",
+        ))
+        .unwrap();
+    let intent = ws
+        .insert_node(acedia_core::ExplorationNode::new(
+            id,
+            acedia_core::NodeKind::Intent,
+            "inspect the fixture",
+            "read it",
+        ))
+        .unwrap();
+    ws.connect(goal, intent, acedia_core::EdgeKind::Spawns)
+        .unwrap();
+    let mut state = AppState::basic(ws.clone());
+    state.selected_task = Some(id);
+    app.replace_workspace(ws).unwrap();
+    app.save("operator", "fixture").unwrap();
+    transport.script(
+        "mock",
+        (0..8)
+            .map(|_| {
+                Ok(Completion {
+                    content: "the fixture answered with a status line".into(),
+                    tool_calls: vec![],
+                    model: "mock model".into(),
+                    usage: Usage {
+                        input_tokens: 5,
+                        output_tokens: 2,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        turns: 1,
+                    },
+                    provider_response: serde_json::json!({"mock": true}),
+                })
+            })
+            .collect(),
+    );
+    let desktop = DesktopShell::autonomous(state, Some(app.clone()));
+    let mut shell = Runtime::new(
+        desktop,
+        render_shell,
+        (VIEWPORT_W, VIEWPORT_H),
+        Env::new(true, 1.0),
+    );
+    shell.frame(0.0);
+    shell.frame(0.016);
+    assert!(!shell.state.ui.engine_on);
+    // an opened desktop makes no model request on its own.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(transport.requests("mock").is_empty());
+    // starting the task is the explicit go.
+    let (x, y) = shell.find("task-start").unwrap();
+    shell.pointer_move(x, y);
+    shell.pointer_down(x, y);
+    shell.pointer_up(x, y);
+    for step in 0..16 {
+        shell.frame(1.0 + step as f64 / 60.0);
+    }
+    assert!(
+        shell.update_if(|desktop, _| desktop.poll_step()),
+        "ops {:?} error {:?} start {:?}",
+        shell.state.ui.pending_ops,
+        shell.state.ui.task_error,
+        shell.find("task-start")
+    );
+    assert!(shell.state.ui.engine_on, "{:?}", shell.state.ui.task_error);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while transport.requests("mock").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the engine did not step"
+        );
+        // a poll is often not dirty while a step is still running.
+        let _ = shell.update_if(|desktop, _| desktop.poll_step());
+        shell.frame(2.0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // the interface shows what the engine did without a manual refresh.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker did not finish"
+        );
+        let _ = shell.update_if(|desktop, _| desktop.poll_step());
+        shell.frame(2.0);
+        if shell
+            .state
+            .ui
+            .project
+            .nodes
+            .get(&intent)
+            .is_some_and(|node| node.status == acedia_core::NodeStatus::Done)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        shell
+            .state
+            .ui
+            .project
+            .activities
+            .iter()
+            .any(|activity| { activity.event == "worker_finished" })
+    );
+    // the switch stops it for this session.
+    let (x, y) = shell.find("engine-toggle").unwrap();
+    shell.pointer_move(x, y);
+    shell.pointer_down(x, y);
+    shell.pointer_up(x, y);
+    shell.frame(3.0);
+    assert!(shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(!shell.state.ui.engine_on);
+    assert!(app.task(id).unwrap().phase == TaskPhase::Running);
+    shell.frame(4.0);
+    let text: Vec<_> = shell
+        .elements()
+        .iter()
+        .filter_map(|el| el.text.clone())
+        .collect();
+    assert!(text.iter().any(|s| s.contains("engine idle")));
+}
+
+#[test]
+fn a_refused_task_form_keeps_its_text_and_shows_the_reason() {
+    let mut f = fixture(TaskPhase::Running);
+    f.fill_task_form("named task", "https://127.0.0.1/admin");
+    f.click("task-save");
+    // a url is not a host rule: nothing is queued and the form stays.
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    assert!(f.shell.state.ui.task_form.open);
+    let notice = f.shell.state.ui.task_form.notice.clone().unwrap();
+    assert!(notice.contains("targets are hosts only"), "{notice}");
+    assert_eq!(
+        f.shell.state.ui.task_form.fields[2].text,
+        "https://127.0.0.1/admin"
+    );
+    // escape closes the form and clears what it held.
+    // escape closes the form and forgets what it held.
+    let escape = KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    };
+    assert!(f.shell.state.ui.handle_key_event(&escape));
+    assert!(!f.shell.state.ui.task_form.open);
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    assert_eq!(f.app.workspace.read().tasks.len(), 2);
+}
+
+#[test]
+fn export_click_does_not_write_either_task_after_a_switch() {
+    switched(TaskPhase::Running, "report-export");
+}
+
+#[test]
+fn an_intent_form_does_not_follow_the_selection_or_survive_switching_back() {
+    let mut f = fixture(TaskPhase::Running);
+    f.click("task-queue-intent");
+    assert!(f.shell.state.ui.intent_form.form.open);
+    f.click(&format!("task-{}", f.second));
+    f.click(&format!("task-{}", f.first));
+    assert_eq!(f.shell.state.ui.selected_task, Some(f.first));
+    // the form belonged to the earlier selection: it closed and queued nothing.
+    assert!(!f.shell.state.ui.intent_form.form.open);
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    assert!(!f.shell.state.poll_step());
+    assert!(f.app.workspace.read().nodes.is_empty());
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 1);
+    // a typed direction is bound to the task it was typed for.
+    f.type_intent("first direction");
+    f.click(&format!("task-{}", f.second));
+    assert!(f.shell.state.poll_step());
+    assert!(f.app.workspace.read().nodes.is_empty());
+    assert!(f.shell.state.ui.task_error.is_some());
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 1);
+    // queued and committed for its own task, with the text that was typed.
+    f.click(&format!("task-{}", f.first));
+    f.type_intent("probe the login form");
+    assert!(f.shell.state.poll_step());
+    let saved = f.app.database().load_workspace("local").unwrap().unwrap();
+    assert_eq!(saved.nodes.len(), 1);
+    let node = saved.nodes.values().next().unwrap();
+    assert_eq!(node.task_id, f.first);
+    assert_eq!(node.title, "probe the login form");
+    assert_eq!(node.status, acedia_core::NodeStatus::Queued);
+    assert!(!f.shell.state.ui.intent_form.form.open);
+    assert!(f.shell.state.ui.task_error.is_none());
+}
+
+#[test]
+fn a_new_task_changes_selection_before_the_rest_of_the_batch_runs() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.fill_task_form("fresh work", "127.0.0.1");
+    f.click("task-save");
+    f.click("task-start");
+    f.type_intent("for the first task");
+    f.click("ws-4");
+    f.click("report-export");
+    // CreateTask, Control, Engine, QueueDirectedIntent, ExportReport.
+    assert_eq!(f.shell.state.ui.pending_ops.len(), 5);
+    assert!(f.shell.state.poll_step());
+    let saved = f.app.database().load_workspace("local").unwrap().unwrap();
+    assert_eq!(saved.tasks.len(), 3);
+    let created = f.shell.state.ui.selected_task.unwrap();
+    let task = &saved.tasks[&created];
+    assert!(task.authorized && task.phase == TaskPhase::Ready);
+    assert_eq!(task.title, "fresh work");
+    assert_eq!(task.company_id, saved.tasks[&f.first].company_id);
+    // the rest of the batch named the first task and was cancelled when the
+    // selection moved to the new one.
+    assert_eq!(saved.tasks[&f.first].phase, TaskPhase::Ready);
+    assert_eq!(saved.tasks[&f.second].phase, TaskPhase::Ready);
+    assert!(saved.nodes.is_empty());
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 2);
+    assert!(
+        f.shell
+            .state
+            .ui
+            .report_notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("cancelled"))
+    );
+    f.no_reports();
+}
+
+#[test]
+fn rune_disables_invalid_phases_and_missing_selection_without_falling_back() {
+    let mut f = fixture(TaskPhase::Done);
+    for key in [
+        "task-start",
+        "task-pause",
+        "task-resume",
+        "task-queue-intent",
+    ] {
+        f.click(key);
+        assert!(f.shell.state.ui.pending_ops.is_empty(), "{key}");
+    }
+    f.app.workspace.write().tasks.remove(&f.first);
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    assert!(f.shell.state.ui.selected_task.is_none());
+    f.shell.frame(2.0);
+    f.click("new-task");
+    f.click("ws-4");
+    f.click("report-export");
+    assert!(
+        f.shell.state.ui.pending_ops.is_empty(),
+        "{:?}",
+        f.shell.state.ui.pending_ops
+    );
+    assert!(f.shell.state.ui.selected_task.is_none());
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 1);
+    f.no_reports();
+}
+
+#[test]
+fn task_buttons_distinguish_owners_and_persist_only_the_clicked_row() {
+    let mut f = fixture(TaskPhase::Ready);
+    for name in ["fixture one", "fixture two"] {
+        assert!(
+            f.shell
+                .elements()
+                .iter()
+                .any(|e| e.text.as_deref().is_some_and(|s| s.contains(name)))
+        );
+    }
+    for (index, (key, phase)) in [
+        ("task-start", TaskPhase::Running),
+        ("task-pause", TaskPhase::Paused),
+        ("task-resume", TaskPhase::Running),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.queue(key);
+        assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+        let (revision, saved) = f
+            .app
+            .database()
+            .load_workspace_at("local")
+            .unwrap()
+            .unwrap();
+        assert_eq!(revision, index as u64 + 2);
+        assert_eq!(saved.tasks[&f.first].phase, phase);
+        assert_eq!(saved.tasks[&f.second].phase, TaskPhase::Ready);
+        assert_eq!(saved, f.shell.state.ui.project);
+        assert!(f.shell.state.ui.task_error.is_none());
+        f.shell.frame(2.0 + index as f64);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn export_uses_newer_saved_activity_and_never_uses_the_desktop_copy() {
+    let mut f = fixture(TaskPhase::Running);
+    f.queue("report-export");
+    assert!(
+        f.shell
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|s| s.contains("fixture one")))
+    );
+    f.shell
+        .state
+        .ui
+        .project
+        .activity(Some(f.first), "operator", "fixture", "cache only");
+    f.app
+        .workspace
+        .write()
+        .activity(Some(f.first), "operator", "fixture", "saved later");
+    f.app.save("operator", "fixture").unwrap();
+    assert!(f.shell.state.poll_step());
+    let name = format!("reports/{}.md", f.first);
+    let report = fs::read_to_string(f.home.path().join(&name)).unwrap();
+    assert!(report.contains("first only") && report.contains("saved later"));
+    assert!(!report.contains("second only") && !report.contains("cache only"));
+    assert!(
+        f.shell
+            .state
+            .ui
+            .report_notice
+            .as_deref()
+            .unwrap()
+            .contains(&name)
+    );
+    assert_eq!(f.shell.state.ui.project, *f.app.workspace.read());
+    assert_eq!(
+        fs::read_dir(f.home.path().join("reports")).unwrap().count(),
+        1
+    );
+    f.click("ws-0");
+    f.click(&format!("task-{}", f.second));
+    assert!(f.shell.state.ui.report_notice.is_none());
+}
+
+#[cfg(unix)]
+fn finding_fixture() -> (Fixture, Id) {
+    let mut f = fixture(TaskPhase::Paused);
+    let local = Id::from_u128(1);
+    for (task, id, note) in [
+        (f.first, local, "private-first"),
+        (f.first, Id::from_u128(2), "private-second"),
+        (f.second, Id::from_u128(3), "private-other"),
+    ] {
+        let row = serde_json::from_value(serde_json::json!({
+            "id":id, "task_id":task,"node_id":Id::new_v4(),"title":"same title", "class":"test",
+            "status":"fixed", "poe":1,"severity":"info","confidence":0.1,"verification_note":"",
+            "asset_ids":[],"evidence_ids":[],"quotes":["private-initial"],"original_evidence_preserved":true,
+            "report":format!("{note} {}end", "q".repeat(10000)),"evidence_version":2,
+            "report_evidence_version":1,"report_quotes":["private-claim"]
+        }))
+        .unwrap();
+        f.app.workspace.write().findings.insert(id, row);
+    }
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|s, _| s.sync_from_runtime());
+    f.shell.frame(2.0);
+    f.click("ws-1");
+    (f, local)
+}
+
+#[cfg(unix)]
+#[test]
+fn finding_ids_distinguish_identical_titles_and_desktop_save_preserves_the_hidden_fields() {
+    let (mut f, id) = finding_fixture();
+    let before = f.app.workspace.read().findings.clone();
+    let (initial, runtime) = live_state(f.home.path());
+    assert!(runtime.is_some());
+    assert!(!format!("{initial:?}").contains("private-"));
+    assert_eq!(
+        initial.report_label(&initial.project.findings[&id]),
+        "stale"
+    );
+    drop(runtime);
+    let rendered = f
+        .shell
+        .elements()
+        .iter()
+        .filter_map(|el| el.text.clone())
+        .collect::<Vec<_>>();
+    assert!(rendered.contains(&id.to_string()));
+    assert!(rendered.contains(&Id::from_u128(2).to_string()));
+    assert!(!rendered.contains(&Id::from_u128(3).to_string()));
+    assert!(!rendered.contains(&before[&id].node_id.to_string()));
+    assert!(rendered.contains(&"fixed".to_owned()));
+    assert!(!rendered.iter().any(|label| label.contains("private-")));
+    let layout = serde_json::to_string(&f.shell.state.ui.layout()).unwrap();
+    assert!(!layout.contains("private-") && !layout.contains(&id.to_string()));
+    f.queue("save-project");
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(3.0);
+    assert!(f.shell.state.ui.task_error.is_none());
+    assert!(!format!("{:?}", f.shell.state.ui).contains("private-"));
+    let (revision, saved) = f
+        .app
+        .database()
+        .load_workspace_at("local")
+        .unwrap()
+        .unwrap();
+    assert_eq!(revision, 3);
+    assert_eq!(saved.findings, before);
+    assert_eq!(saved.findings[&id].quotes, ["private-initial"]);
+    assert_eq!(saved.findings[&id].verification_quotes(), ["private-claim"]);
+    f.no_reports();
+}
+
+#[cfg(unix)]
+#[test]
+fn finding_click_exports_one_full_record_and_keeps_body_and_claims_out_of_desktop_state() {
+    let (mut f, id) = finding_fixture();
+    let key = format!("export-finding-{id}");
+    assert!(
+        f.shell
+            .find(&format!("export-finding-{}", Id::from_u128(3)))
+            .is_none()
+    );
+    f.queue(&key);
+    assert!(!format!("{:?}", f.shell.state.ui).contains("private-"));
+    let audit = f.app.database().audit_events(None).unwrap();
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(3.0);
+    let path = format!("reports/finding-{id}.md");
+    let text = fs::read_to_string(f.home.path().join(&path)).unwrap();
+    assert!(
+        text.contains("private-first")
+            && text.contains("qqqend")
+            && text.contains("the evidence has changed")
+    );
+    assert!(
+        !text.contains("private-second")
+            && !text.contains("private-other")
+            && !text.contains("private-claim")
+    );
+    assert!(!format!("{:?}", f.shell.state.ui).contains("private-"));
+    assert!(
+        f.shell
+            .state
+            .ui
+            .report_notice
+            .as_deref()
+            .unwrap()
+            .contains(&path)
+    );
+    assert_eq!(
+        fs::read_dir(f.home.path().join("reports")).unwrap().count(),
+        1
+    );
+    assert_eq!(f.app.database().audit_events(None).unwrap(), audit);
+    f.click("ws-0");
+    f.click(&format!("task-{}", f.second));
+    assert!(f.shell.state.ui.report_notice.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_queued_finding_export_cannot_follow_a_switch_or_a_replacement_with_the_same_version() {
+    for case in 0..5 {
+        let (mut f, id) = finding_fixture();
+        f.queue(&format!("export-finding-{id}"));
+        match case {
+            0 => {
+                f.switch();
+                f.no_reports();
+                continue;
+            }
+            1 => {
+                f.shell.state.ui.selected_task = Some(f.second);
+            }
+            2 => {
+                f.app
+                    .workspace
+                    .write()
+                    .findings
+                    .get_mut(&id)
+                    .unwrap()
+                    .report = "new text".into();
+                f.app.save("operator", "replacement").unwrap();
+            }
+            3 => {
+                f.app
+                    .workspace
+                    .write()
+                    .findings
+                    .get_mut(&id)
+                    .unwrap()
+                    .node_id = Id::new_v4();
+            }
+            _ => {
+                f.app.workspace.write().findings.remove(&id);
+            }
+        }
+        assert!(f.shell.state.poll_step());
+        assert!(f.shell.state.ui.report_notice.is_some());
+        f.no_reports();
+    }
+}
+
+#[test]
+fn an_embedder_switch_after_queueing_cannot_retarget_a_control() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.queue("task-start");
+    f.shell.state.ui.selected_task = Some(f.second);
+    assert!(f.shell.state.poll_step());
+    assert!(f.shell.state.ui.task_error.is_some());
+    assert_eq!(f.app.task(f.first).unwrap().phase, TaskPhase::Ready);
+    assert_eq!(f.app.task(f.second).unwrap().phase, TaskPhase::Ready);
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 1);
+}
+
+#[test]
+fn links_open_the_moved_panel_and_a_new_task_finds_its_panel() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.shell.update(|desktop, _| {
+        let ui = &mut desktop.ui;
+        ui.panel_mut(PanelKind::Reports).workspace = 5;
+        ui.toggle_minimize(PanelKind::Reports);
+        ui.panel_mut(PanelKind::Tasks).workspace = 4;
+        ui.toggle_minimize(PanelKind::Tasks);
+        ui.switch_workspace(3);
+    });
+    f.shell.frame(2.0);
+    f.click("workspace-reports");
+    let ui = &f.shell.state.ui;
+    assert_eq!(ui.active_workspace, 5);
+    assert_eq!(ui.focused_panel, PanelKind::Reports);
+    assert!(!ui.panel(PanelKind::Reports).minimized);
+    assert!(ui.pending_ops.is_empty());
+    assert_eq!(ui.selected_task, Some(f.first));
+    // "new task" reveals the tasks panel wherever it was moved to.
+    f.click("new-task");
+    let ui = &f.shell.state.ui;
+    assert_eq!(ui.active_workspace, 4);
+    assert_eq!(ui.focused_panel, PanelKind::Tasks);
+    assert!(!ui.panel(PanelKind::Tasks).minimized);
+    assert!(ui.task_form.open);
+    assert!(ui.pending_ops.is_empty());
+    // the form is filled in its own panel. a reflowed tile can be shorter
+    // than the form, which then scrolls: give the panel room first.
+    f.shell.update(|desktop, _| {
+        let ui = &mut desktop.ui;
+        ui.toggle_panels_locked();
+        ui.panel_mut(PanelKind::Tasks).h = 700.0;
+    });
+    f.shell.frame(2.5);
+    f.type_field("task-title", "panel test");
+    f.type_field("task-targets", "10.0.0.1");
+    f.click("task-authorized");
+    f.click("task-save");
+    assert!(
+        f.shell.state.poll_step(),
+        "notice {:?} fields {:?}",
+        f.shell.state.ui.task_form.notice,
+        f.shell
+            .state
+            .ui
+            .task_form
+            .fields
+            .iter()
+            .map(|edit| edit.text.clone())
+            .collect::<Vec<_>>()
+    );
+    let ui = &f.shell.state.ui;
+    assert_eq!(ui.active_workspace, 4);
+    assert_eq!(
+        f.app.task(ui.selected_task.unwrap()).unwrap().phase,
+        TaskPhase::Ready
+    );
+    f.no_reports();
+}
+
+#[test]
+fn a_competing_save_prevents_a_stale_report() {
+    let mut f = fixture(TaskPhase::Running);
+    f.queue("report-export");
+    let other = AppRuntime::open_with(f.home.path(), Arc::new(MockTransport::default())).unwrap();
+    other.pause(f.first).unwrap();
+    assert!(f.shell.state.poll_step());
+    f.no_reports();
+    assert_eq!(other.task(f.first).unwrap().phase, TaskPhase::Paused);
+    assert!(
+        f.shell
+            .state
+            .ui
+            .report_notice
+            .as_deref()
+            .unwrap()
+            .contains("reopen")
+    );
+}
+
+#[test]
+fn a_refused_export_does_not_restore_superseded_approval_controls() {
+    let mut f = fixture(TaskPhase::Running);
+    let id = f
+        .app
+        .workspace
+        .write()
+        .request_scope(f.first, "task scope", "127.0.0.1", "fixture");
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.state.sync_from_runtime();
+    assert_eq!(f.shell.state.ui.approval_views.len(), 1);
+    f.queue("report-export");
+    let other = AppRuntime::open_with(f.home.path(), Arc::new(MockTransport::default())).unwrap();
+    other.decide(id, false, None, "operator").unwrap();
+    assert!(f.shell.state.poll_step());
+    assert!(f.shell.state.ui.approval_views.is_empty());
+    assert!(
+        f.shell
+            .state
+            .ui
+            .approval_error
+            .as_deref()
+            .unwrap()
+            .contains("reopen")
+    );
+    f.no_reports();
+}
+
+#[test]
+fn a_refused_save_withdraws_stale_controls_and_preserves_the_other_decision() {
+    let mut f = fixture(TaskPhase::Running);
+    let id = f
+        .app
+        .workspace
+        .write()
+        .request_scope(f.first, "task scope", "127.0.0.1", "fixture");
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|s, _| s.sync_from_runtime());
+    f.shell.frame(2.0);
+    assert_eq!(f.shell.state.ui.approval_views.len(), 1);
+    f.queue("save-project");
+    let other = AppRuntime::open_with(f.home.path(), Arc::new(MockTransport::default())).unwrap();
+    other.decide(id, false, None, "operator").unwrap();
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(3.0);
+    assert!(
+        f.shell
+            .state
+            .ui
+            .workspace_error
+            .as_deref()
+            .unwrap()
+            .contains("reopen")
+    );
+    assert!(f.shell.state.ui.approval_views.is_empty());
+    for key in [
+        "task-pause",
+        "task-queue-intent",
+        "save-project",
+        "new-task",
+        "ws-4",
+        "report-export",
+    ] {
+        f.click(key);
+        assert!(f.shell.state.ui.pending_ops.is_empty(), "{key}");
+    }
+    let (version, saved) = f
+        .app
+        .database()
+        .load_workspace_at("local")
+        .unwrap()
+        .unwrap();
+    assert_eq!(version, 3);
+    assert_eq!(
+        saved.approvals[&id].decision,
+        acedia_core::ApprovalDecision::Denied
+    );
+    f.no_reports();
+}
+
+fn recorded(task: Option<Id>, status: u16) -> acedia_net::Exchange {
+    use acedia_net::traffic::CapturedBody;
+    acedia_net::Exchange {
+        id: Id::new_v4(),
+        task_id: task,
+        session_id: Some("private-session".into()),
+        source: "private-source".into(),
+        created_at: 1,
+        method: "GET".into(),
+        url: concat!(
+            "http://private-user:private-password@localhost/",
+            "private-path?private-query#private-fragment"
+        )
+        .into(),
+        request_headers: vec![("authorization".into(), "private-header".into())],
+        request_body: CapturedBody::new(b"private-request".to_vec()),
+        response_status: Some(status),
+        response_headers: vec![("content-type".into(), "private-type".into())],
+        response_body: CapturedBody {
+            bytes: b"private-response".to_vec(),
+            original_len: 970031,
+            complete: false,
+        },
+        duration_ms: 19,
+        parent_id: None,
+        labels: Default::default(),
+        sequence: 0,
+    }
+}
+
+#[test]
+fn startup_does_not_copy_global_payloads_or_a_fixture_transcript_into_live_views() {
+    let f = fixture(TaskPhase::Running);
+    let book = f.app.runtime().traffic.as_ref().unwrap();
+    for (task, status) in [(Some(f.first), 201), (Some(f.second), 202), (None, 203)] {
+        book.insert(recorded(task, status)).unwrap();
+    }
+    let (ui, runtime) = live_state(f.home.path());
+    assert!(runtime.is_some());
+    assert!(!format!("{:?}", ui.traffic).contains("private-"));
+    assert!(ui.traffic.is_none());
+    assert!(f.shell.find("chat-send").is_none());
+    let text: Vec<_> = f
+        .shell
+        .elements()
+        .iter()
+        .filter_map(|el| el.text.clone())
+        .collect();
+    // a live task has a real conversation: none of its messages exist yet,
+    // and the sample conversation of the fixture scene is not shown.
+    assert!(text.iter().any(|s| s.contains("no messages yet")));
+    assert!(!text.iter().any(|s| s.contains("loopback service")));
+    assert!(
+        !text
+            .iter()
+            .any(|s| s.contains("no network call was needed"))
+    );
+}
+
+#[test]
+fn traffic_is_task_local_and_only_refreshes_public_metadata_on_demand() {
+    let mut f = fixture(TaskPhase::Running);
+    let book = f.app.runtime().traffic.as_ref().unwrap().clone();
+    let first = book.insert(recorded(Some(f.first), 201)).unwrap();
+    let second = book.insert(recorded(Some(f.second), 202)).unwrap();
+    book.insert(recorded(None, 203)).unwrap();
+    let poll = |f: &mut Fixture| {
+        assert!(f.shell.update_if(|s, _| s.poll_step()));
+        f.shell.frame(2.0);
+        assert!(!f.shell.state.poll_step());
+    };
+    let visible = |f: &Fixture| {
+        f.shell
+            .elements()
+            .iter()
+            .flat_map(|el| [el.text.clone(), el.label.clone()])
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let ids = |f: &Fixture| {
+        f.shell
+            .state
+            .ui
+            .traffic
+            .as_ref()
+            .unwrap()
+            .rows
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(f.shell.state.ui.traffic.is_none());
+    f.click("ws-1");
+    poll(&mut f);
+    assert_eq!(ids(&f), [first]);
+    let view = visible(&f);
+    assert!(
+        view.contains("response body") && view.contains("preview only") && view.contains("970031")
+    );
+    assert!(!view.contains("private-") && !view.contains("request body"));
+    for key in ["traffic-replay", "traffic-har", "traffic-retain"] {
+        assert!(f.shell.find(key).is_none());
+    }
+    let later = book.insert(recorded(Some(f.first), 204)).unwrap();
+    assert!(!f.shell.state.poll_step());
+    assert_eq!(ids(&f), [first]);
+    f.click(&format!("traffic-{first}"));
+    f.click("traffic-refresh");
+    poll(&mut f);
+    assert_eq!(ids(&f), [later, first]);
+    assert_eq!(f.shell.state.ui.selected_traffic, Some(first));
+    let layout = serde_json::to_string(&f.shell.state.ui.layout()).unwrap();
+    assert!(!layout.contains(&first.to_string()) && !layout.contains("private-"));
+    book.remove(first).unwrap();
+    f.click("traffic-refresh");
+    poll(&mut f);
+    assert_eq!(ids(&f), [later]);
+    assert!(f.shell.state.ui.selected_traffic.is_none());
+    f.click("ws-0");
+    poll(&mut f);
+    assert!(f.shell.state.ui.traffic.is_none());
+    f.click(&format!("task-{}", f.second));
+    f.click("ws-1");
+    poll(&mut f);
+    assert_eq!(ids(&f), [second]);
+    assert!(!visible(&f).contains("private-"));
+    f.shell.update(|s, _| s.ui.selected_task = None);
+    f.shell.frame(3.0);
+    assert!(!visible(&f).contains("970031"));
+    poll(&mut f);
+    assert!(f.shell.state.ui.traffic.is_none());
+    assert_eq!(f.app.database().audit_events(None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_stale_desktop_cannot_restore_capture_summaries_with_refresh() {
+    let mut f = fixture(TaskPhase::Running);
+    f.app
+        .runtime()
+        .traffic
+        .as_ref()
+        .unwrap()
+        .insert(recorded(Some(f.first), 206))
+        .unwrap();
+    f.click("ws-1");
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(2.0);
+    let other = AppRuntime::open_with(f.home.path(), Arc::new(MockTransport::default())).unwrap();
+    other.pause(f.first).unwrap();
+    f.click("traffic-refresh");
+    assert!(f.shell.state.poll_step());
+    assert!(
+        f.shell
+            .state
+            .ui
+            .workspace_error
+            .as_deref()
+            .unwrap()
+            .contains("reopen")
+    );
+    assert!(f.shell.state.ui.traffic.is_none());
+    assert!(!f.shell.state.poll_step());
+}
+
+#[test]
+fn a_resume_cannot_accept_scope_added_after_the_click() {
+    let mut f = fixture(TaskPhase::Paused);
+    f.queue("task-resume");
+    let id = f
+        .app
+        .workspace
+        .write()
+        .request_scope(f.first, "task scope", "127.0.0.1", "fixture");
+    f.app
+        .decide_reviewed(f.app.approval(id).unwrap().review(), true, None)
+        .unwrap();
+    let before = f.app.database().load_workspace_at("local").unwrap();
+    assert!(f.shell.state.poll_step());
+    assert_eq!(f.app.task(f.first).unwrap().phase, TaskPhase::Paused);
+    assert_eq!(f.app.database().load_workspace_at("local").unwrap(), before);
+    assert_eq!(f.shell.state.ui.project, *f.app.workspace.read());
+}
+
+#[test]
+fn a_stale_resume_cannot_release_a_later_pause_in_the_same_second() {
+    let mut f = fixture(TaskPhase::Paused);
+    f.queue("task-resume");
+    let stamp = f.app.task(f.first).unwrap().updated_at;
+    f.app.resume(f.first).unwrap();
+    f.app.pause(f.first).unwrap();
+    f.app
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&f.first)
+        .unwrap()
+        .updated_at = stamp;
+    f.app.save("operator", "fixture").unwrap();
+    let before = f.app.database().load_workspace_at("local").unwrap();
+    assert!(f.shell.state.poll_step());
+    assert_eq!(f.app.task(f.first).unwrap().phase, TaskPhase::Paused);
+    assert_eq!(f.app.database().load_workspace_at("local").unwrap(), before);
+}
+
+#[test]
+fn missing_runtime_never_exports_a_fixture_document() {
+    let mut f = fixture(TaskPhase::Running);
+    f.shell.state.runtime = None;
+    f.queue("report-export");
+    assert!(f.shell.state.poll_step());
+    f.no_reports();
+}
+
+#[test]
+fn profile_pointer_and_keyboard_save_and_reopen_offline() {
+    let mut f = fixture(TaskPhase::Paused);
+    let before = f.app.database().load_workspace_at("local").unwrap();
+    f.enter_profile();
+    f.type_field("profile-key", "env:FIXTURE_AI_KEY");
+    f.queue("profile-save");
+    assert!(!format!("{:?}", f.shell.state.ui).contains("FIXTURE_AI_KEY"));
+    assert!(
+        !serde_json::to_string(&f.shell.state.ui.layout())
+            .unwrap()
+            .contains("FIXTURE_AI_KEY")
+    );
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(3.0);
+    assert!(!f.shell.state.ui.profile_form.open);
+    assert_eq!(f.shell.state.ui.models.len(), 1);
+    assert_eq!(f.shell.state.ui.models[0].health, "not tested");
+    f.queue("models-check");
+    assert!(f.shell.state.poll_step());
+    assert!(
+        f.shell
+            .state
+            .ui
+            .profile_form
+            .notice
+            .unwrap()
+            .contains("settings match")
+    );
+    let (state, reopened) = live_state(f.home.path());
+    assert_eq!(state.models, f.shell.state.ui.models);
+    let profiles = reopened.unwrap().pool().profiles();
+    assert_eq!(profiles.len(), 1);
+    let profile = &profiles[0];
+    assert_eq!(profile.id, "local");
+    assert_eq!(profile.provider, acedia_llm::ProviderKind::OpenAiResponses);
+    assert_eq!(profile.model, "Chat/Test:1");
+    assert_eq!(profile.base_url, "https://fixture.invalid/V1");
+    assert_eq!(
+        profile.api_key_ref,
+        Some(acedia_llm::SecretRef::Environment("FIXTURE_AI_KEY".into()))
+    );
+    assert!(f.app.pool().records().is_empty());
+    assert_eq!(f.app.database().load_workspace_at("local").unwrap(), before);
+}
+
+#[test]
+fn profile_inline_key_is_masked_and_never_queued() {
+    let mut f = fixture(TaskPhase::Paused);
+    f.enter_profile();
+    f.type_field("profile-key", "fixture-secret");
+    f.click("profile-save");
+    assert!(
+        f.shell
+            .state
+            .ui
+            .profile_form
+            .notice
+            .unwrap()
+            .contains("env:name")
+    );
+    assert!(!format!("{:?}", f.shell.elements()).contains("fixture-secret"));
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    f.click("profile-cancel");
+    assert!(!f.shell.state.ui.profile_form.open);
+    assert!(
+        f.app
+            .database()
+            .list_json("llm_profiles")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn profile_cancel_or_change_before_poll_prevents_save() {
+    let mut f = fixture(TaskPhase::Paused);
+    f.enter_profile();
+    f.queue("profile-save");
+    f.click("profile-anthropic");
+    assert!(f.shell.state.poll_step());
+    assert!(
+        f.shell
+            .state
+            .ui
+            .profile_form
+            .notice
+            .unwrap()
+            .contains("changed")
+    );
+    f.queue("profile-save");
+    f.click("profile-cancel");
+    f.shell.state.poll_step();
+    assert!(f.app.pool().profiles().is_empty());
+    assert!(
+        f.app
+            .database()
+            .list_json("llm_profiles")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_temporary_names_cannot_redirect_a_layout_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = dir.path().join("layout.json");
+    let other = dir.path().join("other");
+    fs::write(&other, "unchanged").unwrap();
+    std::os::unix::fs::symlink(&other, layout.with_extension("tmp")).unwrap();
+    atomic_write(&layout, b"new layout").unwrap();
+    assert_eq!(fs::read_to_string(other).unwrap(), "unchanged");
+    assert!(!layout.is_symlink());
+    assert_eq!(fs::read_to_string(layout).unwrap(), "new layout");
+}

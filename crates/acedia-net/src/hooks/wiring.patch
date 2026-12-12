@@ -1,0 +1,188 @@
+diff --git a/crates/acedia-net/src/lib.rs b/crates/acedia-net/src/lib.rs
+index 011a312..b04408f 100644
+--- a/crates/acedia-net/src/lib.rs
++++ b/crates/acedia-net/src/lib.rs
+@@ -5,6 +5,7 @@ pub mod access;
+ pub mod ca;
+ pub mod egress;
+ pub mod har;
++pub mod hooks;
+ pub mod http_client;
+ pub mod identity;
+ pub mod noise;
+@@ -26,6 +27,7 @@ pub use har::{
+     Har, HarError, HarExportMeta, HarExportOptions, HarImportError, HarImportOptions,
+     HarImportResult,
+ };
++pub use hooks::{DryRun, Hook, HookDraft, HookSet, HookStore, HookStoreError, KILL_SWITCH};
+ pub use http_client::{
+     HttpClientError, HttpRequest, ScopedHttpClient, SystemResolver, TargetResolver,
+ };
+diff --git a/crates/acedia-net/src/rewrite.rs b/crates/acedia-net/src/rewrite.rs
+index 20a7d06..3a1c3ef 100644
+--- a/crates/acedia-net/src/rewrite.rs
++++ b/crates/acedia-net/src/rewrite.rs
+@@ -253,6 +253,16 @@ pub struct RewriteResult {
+     pub lines: Vec<TraceLine>,
+ }
+ 
++/// whether a header is absent or empty on every occurrence.
++pub(crate) fn values_is_empty(headers: &[(String, String)], name: &str) -> bool {
++    values(headers, name).iter().all(|value| value.is_empty())
++}
++
++/// the keyed fingerprint of a sensitive value.
++pub(crate) fn sensitive_fingerprint(key: [u8; 32], bytes: &[u8]) -> String {
++    fingerprint(key, bytes)
++}
++
+ fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+     headers
+         .iter()
+@@ -291,7 +301,7 @@ fn valid_method(method: &str) -> bool {
+     valid_header_name(method)
+ }
+ 
+-fn canonical_header(name: &str) -> Option<String> {
++pub(crate) fn canonical_header(name: &str) -> Option<String> {
+     if !valid_header_name(name) {
+         return None;
+     }
+@@ -695,6 +705,137 @@ impl RuleSet {
+     }
+ }
+ 
++/// the matchers of a rule or a hook, compiled once. an absent matcher is true.
++pub(crate) struct MatcherCheck {
++    methods: Option<Vec<String>>,
++    host: Option<(String, bool)>,
++    url_pattern: Option<regex::Regex>,
++    headers: Vec<(String, Option<regex::Regex>)>,
++    body_pattern: Option<regex::Regex>,
++    status: Vec<(u16, u16)>,
++    resp_headers: Vec<(String, Option<regex::Regex>)>,
++    resp_body_pattern: Option<regex::Regex>,
++}
++
++impl MatcherCheck {
++    pub(crate) fn compile(matchers: &Matchers, phase: Phase) -> Result<Self, String> {
++        if phase == Phase::Request
++            && (!matchers.status.is_empty()
++                || !matchers.resp_headers.is_empty()
++                || !matchers.resp_body_regex.is_empty())
++        {
++            return Err(
++                "status, resp_headers and resp_body_regex are response-phase matchers".into(),
++            );
++        }
++        Ok(Self {
++            methods: (!matchers.methods.is_empty()).then(|| {
++                matchers
++                    .methods
++                    .iter()
++                    .map(|method| method.to_uppercase())
++                    .collect::<Vec<_>>()
++            }),
++            host: (!matchers.host.is_empty())
++                .then(|| compile_host(&matchers.host))
++                .transpose()?,
++            url_pattern: compile_pattern("url_regex", &matchers.url_regex)?,
++            headers: compile_header_matchers("headers", &matchers.headers)?,
++            body_pattern: compile_pattern("body_regex", &matchers.body_regex)?,
++            status: matchers
++                .status
++                .iter()
++                .map(|entry| {
++                    parse_status(entry).ok_or_else(|| {
++                        format!("status: {entry:?} is neither a code (404) nor a class (4xx)")
++                    })
++                })
++                .collect::<Result<_, _>>()?,
++            resp_headers: compile_header_matchers("resp_headers", &matchers.resp_headers)?,
++            resp_body_pattern: compile_pattern("resp_body_regex", &matchers.resp_body_regex)?,
++        })
++    }
++
++    /// whether a message matches every matcher.
++    pub(crate) fn matches(&self, request: &RewriteRequest, response: &RewriteResponse) -> bool {
++        if let Some(methods) = &self.methods
++            && !methods.contains(&request.method.to_uppercase())
++        {
++            return false;
++        }
++        if let Some((host, glob)) = &self.host {
++            let lower = request
++                .url
++                .host_str()
++                .unwrap_or_default()
++                .trim_matches(['[', ']'])
++                .to_lowercase();
++            let matched = if *glob {
++                lower.len() != host.len() && lower.ends_with(host.as_str())
++            } else {
++                lower == *host
++            };
++            if !matched {
++                return false;
++            }
++        }
++        if !self.status.is_empty()
++            && !self
++                .status
++                .iter()
++                .any(|(low, high)| response.status >= *low && response.status < *high)
++        {
++            return false;
++        }
++        let headers_match = |matchers: &[(String, Option<regex::Regex>)],
++                             headers: &[(String, String)]| {
++            matchers.iter().all(|(name, pattern)| {
++                let found = values(headers, name);
++                !found.is_empty()
++                    && pattern
++                        .as_ref()
++                        .is_none_or(|pattern| found.iter().any(|value| pattern.is_match(value)))
++            })
++        };
++        if !headers_match(&self.headers, &request.headers)
++            || !headers_match(&self.resp_headers, &response.headers)
++        {
++            return false;
++        }
++        if let Some(pattern) = &self.url_pattern
++            && !pattern.is_match(&request_uri(&request.url))
++        {
++            return false;
++        }
++        let body_matches = |pattern: &Option<regex::Regex>, body: &[u8]| {
++            pattern
++                .as_ref()
++                .is_none_or(|pattern| pattern.is_match(&String::from_utf8_lossy(body)))
++        };
++        body_matches(&self.body_pattern, &request.body)
++            && body_matches(&self.resp_body_pattern, &response.body)
++    }
++}
++
++/// why a body cannot be rewritten or read by a hook, when it cannot.
++pub(crate) fn body_skip(headers: &[(String, String)], body: &[u8]) -> Option<&'static str> {
++    if body.len() > MAX_BODY_SIZE {
++        return Some("not rewritten: body too large");
++    }
++    let encoding = values(headers, "content-encoding")
++        .first()
++        .map(|value| value.trim());
++    if encoding
++        .is_some_and(|encoding| !encoding.is_empty() && !encoding.eq_ignore_ascii_case("identity"))
++    {
++        return Some("not rewritten: content-encoding");
++    }
++    if body[..body.len().min(512)].contains(&0) {
++        return Some("not rewritten: binary");
++    }
++    None
++}
++
+ /// what one rule did: nothing, only trace lines, or a rewritten message.
+ struct Rewritten {
+     lines: Vec<TraceLine>,

@@ -1,0 +1,20 @@
+[package]
+name = "acedia-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+acedia-agent.workspace = true
+acedia-runtime.workspace = true
+acedia-core.workspace = true
+acedia-llm.workspace = true
+acedia-net.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+time.workspace = true
+uuid.workspace = true

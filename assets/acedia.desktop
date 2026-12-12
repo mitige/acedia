@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=acedia
+Exec=acedia
+Icon=acedia
+Type=Application
+Terminal=false
+Categories=Development;Security;
+Comment=autonomous security work with durable evidence

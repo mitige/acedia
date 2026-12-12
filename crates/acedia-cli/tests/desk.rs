@@ -1,0 +1,434 @@
+#![forbid(unsafe_code)]
+//! the operator actions the desktop forms use, through the same runtime by
+//! the cli: a task with targets and an objective, a typed intent, an allow
+//! rule, and the two settings a scanner needs. no provider is configured.
+
+use acedia_core::{Database, NodeKind, SecretBox};
+use std::path::PathBuf;
+use std::process::Command;
+
+#[test]
+fn cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let task = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"task"), args].concat(), success)
+    };
+    let settings = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"settings"), args].concat(), success)
+    };
+    let stored = || {
+        Database::open(home.join("acedia.db"))
+            .unwrap()
+            .with_workspace_key(SecretBox::load_existing(&home.join("keys")).unwrap())
+    };
+
+    // a url, a port and a credentials prefix are not host rules.
+    for rule in [
+        "https://127.0.0.1/",
+        "127.0.0.1:8443",
+        "user:pass@127.0.0.1",
+        "*",
+    ] {
+        task(
+            &[
+                "new",
+                "--title",
+                "wrong",
+                "--company",
+                "fixture",
+                "--allow",
+                rule,
+                "--authorized",
+            ],
+            false,
+        );
+    }
+    let created = task(
+        &[
+            "new",
+            "--title",
+            "review the loopback service",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--allow",
+            "*.example.test",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+            "--objective",
+            "prove what the service exposes",
+        ],
+        true,
+    );
+    let id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    let row = &workspace.tasks[&id];
+    assert!(row.authorized);
+    let scope: Vec<_> = row.scope.iter().map(|rule| rule.pattern.clone()).collect();
+    assert_eq!(scope, ["127.0.0.1", "*.example.test"]);
+    assert_eq!(row.budget.max_tokens, 2_000_000);
+    let goals: Vec<_> = workspace
+        .nodes
+        .values()
+        .filter(|node| node.task_id == id && node.kind == NodeKind::Goal)
+        .map(|node| node.title.as_str())
+        .collect();
+    assert_eq!(goals, ["prove what the service exposes"]);
+    assert!(
+        workspace
+            .assets
+            .values()
+            .any(|asset| asset.value == "127.0.0.1" && asset.company_id == row.company_id)
+    );
+    assert!(
+        workspace
+            .nodes
+            .values()
+            .all(|node| node.kind != NodeKind::Intent)
+    );
+    assert_eq!(workspace.companies.len(), 1);
+
+    // an operator direction keeps its text.
+    task(
+        &[
+            "intent",
+            &id.to_string(),
+            "--summary",
+            "probe the login form",
+            "--details",
+            "request http://127.0.0.1/login and record the status line",
+        ],
+        true,
+    );
+    task(
+        &[
+            "intent",
+            &id.to_string(),
+            "--summary",
+            "probe the login form",
+        ],
+        false,
+    );
+    // an open direction can be held back, resumed and cancelled.
+    let queued = task(
+        &[
+            "intent",
+            &id.to_string(),
+            "--summary",
+            "a second direction",
+            "--details",
+            "look again",
+        ],
+        true,
+    );
+    let direction = queued
+        .trim()
+        .strip_prefix("queued intent ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap()
+        .parse::<uuid::Uuid>()
+        .unwrap();
+    task(
+        &["direction", &id.to_string(), &direction.to_string()],
+        false,
+    );
+    task(
+        &[
+            "direction",
+            &id.to_string(),
+            &direction.to_string(),
+            "--pause",
+            "--cancel",
+        ],
+        false,
+    );
+    let direction_state =
+        || stored().load_workspace("local").unwrap().unwrap().nodes[&direction].status;
+    for (flag, expected) in [
+        ("--pause", acedia_core::NodeStatus::Paused),
+        ("--resume", acedia_core::NodeStatus::Queued),
+        ("--cancel", acedia_core::NodeStatus::Cancelled),
+    ] {
+        task(
+            &["direction", &id.to_string(), &direction.to_string(), flag],
+            true,
+        );
+        assert_eq!(direction_state(), expected, "{flag}");
+    }
+    task(
+        &[
+            "direction",
+            &id.to_string(),
+            &direction.to_string(),
+            "--resume",
+        ],
+        false,
+    );
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    let intents: Vec<_> = workspace
+        .nodes
+        .values()
+        .filter(|node| node.kind == NodeKind::Intent)
+        .collect();
+    // the typed direction, and the second one that was cancelled above.
+    assert_eq!(intents.len(), 2);
+    let typed = intents
+        .iter()
+        .find(|node| node.title == "probe the login form")
+        .expect("the typed direction is kept with its text");
+    assert_eq!(
+        typed.body,
+        "request http://127.0.0.1/login and record the status line"
+    );
+    assert!(intents.iter().any(|node| node.title == "a second direction"
+        && node.status == acedia_core::NodeStatus::Cancelled));
+
+    // a conversation needs a model profile. without one the message is
+    // refused before any request, and nothing is sent to a provider.
+    task(&["chat", &id.to_string(), "--text", ""], false);
+    task(
+        &["chat", &id.to_string(), "--text", "where does this stand?"],
+        false,
+    );
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    assert_eq!(
+        workspace
+            .conversation_of(id)
+            .iter()
+            .map(|message| message.role)
+            .collect::<Vec<_>>(),
+        [acedia_core::model::ConversationRole::Operator]
+    );
+    assert!(
+        workspace
+            .activities
+            .iter()
+            .any(|activity| activity.event == "chat_turn")
+    );
+
+    // a scope rule extends one task and nothing else.
+    task(&["scope", &id.to_string(), "--pattern", "10.9.9.9"], true);
+    task(
+        &["scope", &id.to_string(), "--pattern", "cidr:0.0.0.0/0"],
+        false,
+    );
+    task(
+        &["scope", &id.to_string(), "--pattern", "https://10.9.9.9/"],
+        false,
+    );
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    let scope: Vec<_> = workspace.tasks[&id]
+        .scope
+        .iter()
+        .map(|rule| rule.pattern.as_str())
+        .collect();
+    assert_eq!(scope, ["127.0.0.1", "*.example.test", "10.9.9.9"]);
+    assert!(
+        workspace
+            .companies
+            .values()
+            .all(|company| company.scope.is_empty())
+    );
+
+    // a deny rule stops a host, and removing it is a separate explicit step.
+    task(
+        &["scope", &id.to_string(), "--pattern", "10.9.9.9", "--deny"],
+        true,
+    );
+    // the rule and its decision are both named. removing the deny rule
+    // leaves the allow rule, and a second removal of it is refused.
+    task(
+        &[
+            "scope",
+            &id.to_string(),
+            "--pattern",
+            "10.9.9.9",
+            "--deny",
+            "--remove",
+        ],
+        true,
+    );
+    task(
+        &[
+            "scope",
+            &id.to_string(),
+            "--pattern",
+            "10.9.9.9",
+            "--deny",
+            "--remove",
+        ],
+        false,
+    );
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    let scope: Vec<_> = workspace.tasks[&id]
+        .scope
+        .iter()
+        .map(|rule| rule.pattern.as_str())
+        .collect();
+    assert_eq!(scope, ["127.0.0.1", "*.example.test", "10.9.9.9"]);
+    // the budget is bounded and applies to the named task.
+    task(
+        &[
+            "budget",
+            &id.to_string(),
+            "--tokens",
+            "0",
+            "--turns",
+            "1000",
+        ],
+        false,
+    );
+    task(
+        &[
+            "budget",
+            &id.to_string(),
+            "--tokens",
+            "500000",
+            "--turns",
+            "99",
+        ],
+        false,
+    );
+    task(
+        &[
+            "budget",
+            &id.to_string(),
+            "--tokens",
+            "500000",
+            "--turns",
+            "1000",
+        ],
+        true,
+    );
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    assert_eq!(workspace.tasks[&id].budget.max_tokens, 500_000);
+    assert_eq!(workspace.tasks[&id].budget.max_turns, 1_000);
+
+    // a goal can be added to an existing task. a task that is not settled
+    // cannot be reopened.
+    task(&["goal", &id.to_string(), "--text", ""], false);
+    task(
+        &["goal", &id.to_string(), "--text", "prove the second claim"],
+        true,
+    );
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    assert!(
+        workspace
+            .nodes
+            .values()
+            .any(|node| { node.task_id == id && node.title == "prove the second claim" })
+    );
+    task(&["reopen", &id.to_string()], false);
+
+    // a chain names saved profiles. a profile a task names is not deleted.
+    let llm =
+        |args: &[&str], success: bool| run(&[std::slice::from_ref(&"llm"), args].concat(), success);
+    llm(
+        &[
+            "add",
+            "--id",
+            "spare",
+            "--provider",
+            "ollama",
+            "--model",
+            "local-model",
+            "--base-url",
+            "http://127.0.0.1:11434",
+        ],
+        true,
+    );
+    task(
+        &[
+            "models",
+            &id.to_string(),
+            "--profile",
+            "spare",
+            "--profile",
+            "missing",
+        ],
+        false,
+    );
+    task(
+        &["models", &id.to_string(), "--profile", "spare", "--rotate"],
+        true,
+    );
+    llm(&["remove", "spare"], false);
+    let workspace = stored().load_workspace("local").unwrap().unwrap();
+    assert_eq!(workspace.tasks[&id].llm_profile_ids, ["spare"]);
+    assert!(workspace.tasks[&id].llm_rotate);
+    task(&["models", &id.to_string()], true);
+    llm(&["remove", "spare"], true);
+    llm(&["remove", "spare"], false);
+    assert!(stored().list_json("llm_profiles").unwrap().is_empty());
+
+    // settings fail closed and are reloaded from this home.
+    assert!(settings(&["show"], true).contains("disabled"));
+    assert!(settings(&["show"], true).contains("not configured"));
+    settings(
+        &["nuclei", "--program", "nuclei", "--templates", "templates"],
+        false,
+    );
+    settings(&["nuclei", "--program", "/nonexistent/nuclei"], false);
+    let program = home.join("nuclei-fixture");
+    std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::create_dir(home.join("templates")).unwrap();
+    settings(
+        &[
+            "nuclei",
+            "--program",
+            program.to_str().unwrap(),
+            "--templates",
+            home.join("templates").to_str().unwrap(),
+        ],
+        true,
+    );
+    settings(&["execution", "--local-development"], true);
+    let shown = settings(&["show"], true);
+    assert!(
+        shown.contains("local_development") && shown.contains("nuclei-fixture"),
+        "{shown}"
+    );
+    settings(&["execution"], true);
+    assert!(settings(&["show"], true).contains("disabled"));
+    settings(&["nuclei", "--clear"], true);
+    assert!(settings(&["show"], true).contains("not configured"));
+    let audits = stored().audit_events(None).unwrap();
+    for event in [
+        "task_created",
+        "intent_queued",
+        "task_scope_changed",
+        "task_budget_changed",
+        "nuclei_configured",
+        "execution_backend_selected",
+    ] {
+        assert!(audits.iter().any(|record| record.event == event), "{event}");
+    }
+    assert!(stored().verify_audit().unwrap());
+    let _: PathBuf = home.to_path_buf();
+}

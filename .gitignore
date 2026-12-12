@@ -1,0 +1,9 @@
+/target
+/bin
+/.direnv
+*.db
+*.db-shm
+*.db-wal
+*.key
+/results/ui_snapshots/capture-*.png
+/results/*trace*.log
