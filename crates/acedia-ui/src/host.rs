@@ -153,7 +153,8 @@ impl DesktopShell {
             self.ui.approval_views.clear();
             runtime.refresh_proxy_scopes();
         } else {
-            self.ui.approval_views = ApprovalView::list(&project);
+            let selected = self.ui.selected_task;
+            self.ui.approval_views = ApprovalView::list(&project, selected);
         }
         let (address, socks) = runtime.local_listeners();
         self.ui.capture_enabled = address.is_some();
@@ -520,6 +521,43 @@ impl DesktopShell {
         }
     }
 
+    /// "always allow" for the reviewed command. it is bound to the exact
+    /// request the operator saw, like a decision.
+    fn always_allow(&mut self, review: acedia_core::ApprovalReview) {
+        let Some(runtime) = &self.runtime else {
+            self.note("runtime_unavailable", "always allow");
+            return;
+        };
+        if self.selected_task() != Some(review.task_id)
+            || self.ui.approval_history
+            || !self
+                .ui
+                .approval_views
+                .iter()
+                .any(|a| a.review == review && !a.read_only && a.text.is_some() && a.command)
+        {
+            self.ui.approval_error = Some("selection changed; review the request again".into());
+            return;
+        }
+        let result = runtime.always_allow(review);
+        self.refresh_approvals();
+        match result {
+            Ok(prefix) => {
+                self.ui.approval_error = None;
+                self.note(
+                    "always_allowed",
+                    &format!("{} stored as an allow rule", prefix.join(" ")),
+                );
+            }
+            // the refusal is shown with the request: a program that may never
+            // be allowed, or a command that yields no rule.
+            Err(error) => {
+                self.ui.approval_error = Some(error.to_string());
+                self.note("runtime_error", &format!("always allow: {error}"));
+            }
+        }
+    }
+
     fn save_project(&mut self) {
         let Some(runtime) = &self.runtime else {
             self.note("runtime_unavailable", "save project");
@@ -638,6 +676,7 @@ impl DesktopShell {
                 ),
                 UiOp::RefreshApprovals => self.refresh_approvals(),
                 UiOp::Decide { review, allow } => self.decide(review, allow),
+                UiOp::AlwaysAllow(review) => self.always_allow(review),
                 UiOp::RefreshTraffic(target) => {
                     if self.traffic_task() == Some(target.id)
                         && self.ui.project.task_target(target.id) == Some(target)

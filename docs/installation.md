@@ -168,7 +168,7 @@ acedia --home /path/to/copy task approvals --task "$task_id" --pending
 acedia --home /path/to/copy task approvals --task "$task_id" --history
 ```
 
-omit `--task` to include all tasks. each row shows the full request id, decision, request type, review text, task id and actor. history omits the text. the [rune panel](<../results/ui_snapshots/approvals.png>) shows one task, with separate pending and history views. refresh reads the live runtime, not another process's workspace. if you see a revision conflict, reopen and check history before deciding again.
+omit `--task` to include all tasks. each row shows the full request id, decision, request type, risk line, review text, task id and actor. history omits the text. the [rune panel](<../results/ui_snapshots/approvals.png>) shows one task, with separate pending and history views. refresh reads the live runtime, not another process's workspace. if you see a revision conflict, reopen and check history before deciding again.
 
 - `task approve "$request_id" --deny` denies a request. for an operator question, it cancels the matching waiting intent. a missing, duplicated or replaced hold is read-only. legacy questions without a claim generation cannot be settled here.
 - `task approve "$request_id" --answer 'use the saved fixture'` returns the waiting intent to the queue with that answer. `release intent` in rune returns it without an answer. the answer becomes part of the stored intent and can enter later model context. command-line arguments can also appear in shell history and process listings. never put a credential in an answer.
@@ -181,6 +181,20 @@ requests stay pending until reviewed in the application. `operator` is a local a
 every pending request carries a risk line such as `risk high 70 / 100`, followed by one reason per signal that matched. the score is a fixed estimate, not a model's opinion: a shell command starts at 10 and adds points for a destructive form, a privilege change, reading secrets, a possible upload, a reverse shell pattern, a known scanner or a write to a file. a file write starts at 30 and a sensitive path adds 40. a request the rules do not recognise is never shown as low.
 
 the rules are the same as in the reference application. the score is computed again each time a request is listed, so the approvals panel and `acedia task approvals --pending` score an old request by the rules of the build reading it. a scope request is always medium, because it adds a target the agent may contact.
+
+### allowing a command once or for good
+
+a pending command is shown in full with its risk. choose **allow** to let that one request run, or **always allow** to store a rule so that the same command needs no new request. the rule holds the program and its subcommands: `git log --oneline` yields the rule `git log`, and `whoami --version` yields `whoami`.
+
+some commands yield no rule, and the panel gives the reason:
+
+- **a program that may never be allowed.** interpreters, shells, launchers such as `sudo` and `env`, package managers, version control, scanners, orchestration tools and destructive programs are refused whatever their arguments. the list is part of the program and no stored rule can extend it.
+- **anything that is not one simple command.** a pipeline, a list, a redirection, a wrapper program or an expansion gives no rule, rather than an invented one.
+- **a flag before a subcommand.** `git -C /repo push` gives no rule.
+
+the request stays pending after a refusal, so you can still allow it once or deny it. `acedia task allow --argv whoami --argv --version` stores the same kind of rule from typed words and refuses the same programs.
+
+a command is withheld, and cannot be allowed, when it is longer than 2048 characters, contains a control character, or contains a word that suggests a credential, such as `token`, `bearer` or `authorization`. rephrase such a command instead of approving it unread.
 
 ### a direction that waits without a request
 

@@ -209,6 +209,19 @@ fn cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings() {
     assert!(intents.iter().any(|node| node.title == "a second direction"
         && node.status == acedia_core::NodeStatus::Cancelled));
 
+    // a typed allow rule holds literal words, and a program that may never
+    // be allowed is refused with its reason.
+    task(&["allow", "sudo"], false);
+    task(&["allow", "git", "log"], false);
+    task(&["allow", "-c"], false);
+    task(&["allow", "a;b"], false);
+    task(&["allow", "uniq", "-c"], false);
+    task(&["allow", "uniq"], true);
+    task(&["allow", "uniq"], true);
+    let rules = task(&["rules"], true);
+    assert!(rules.contains("uniq"), "{rules}");
+    assert_eq!(rules.lines().count(), 1, "{rules}");
+
     // a conversation needs a model profile. without one the message is
     // refused before any request, and nothing is sent to a provider.
     task(&["chat", &id.to_string(), "--text", ""], false);

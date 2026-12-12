@@ -447,7 +447,7 @@ fn approval_controls_bind_exact_requests_hide_private_input_and_separate_history
     for a in [&copy, &past, &command, &opaque, &foreign] {
         scene.project.approvals.insert(a.id, a.clone());
     }
-    scene.approval_views = ApprovalView::list(&scene.project);
+    scene.approval_views = ApprovalView::list(&scene.project, Some(task));
     assert!(!format!("{:?}", scene.approval_views).contains("private"));
     let view = |rt: &Runtime<AppState>| {
         rt.elements()
@@ -531,7 +531,7 @@ fn missing_or_replaced_holds_are_read_only_in_the_review_panel() {
     let mut legacy = Approval::pending(task, "operator question", "legacy question?", 0);
     legacy.node_id = Some(intent);
     scene.project.approvals.insert(legacy.id, legacy.clone());
-    scene.approval_views = ApprovalView::list(&scene.project);
+    scene.approval_views = ApprovalView::list(&scene.project, Some(task));
     let mut rt = runtime(scene);
     settle(&mut rt);
     for id in [legacy.id, stale] {

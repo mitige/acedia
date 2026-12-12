@@ -775,6 +775,85 @@ fn the_approvals_panel_shows_the_level_and_the_reasons_of_a_request() {
 }
 
 #[test]
+fn a_pending_command_can_be_allowed_for_good_or_be_refused_in_the_panel() {
+    use acedia_agent::ToolContext;
+    use acedia_agent::ToolError;
+    use acedia_core::guard::RuleEffect;
+    let mut f = fixture(TaskPhase::Ready);
+    f.app
+        .select_execution(acedia_runtime::ExecutionChoice::LocalDevelopment)
+        .unwrap();
+    // a worker needs a direction to claim before it can request a command.
+    f.app.queue_intent(f.first).unwrap();
+    f.app.start(f.first).unwrap();
+    let intent = f
+        .app
+        .workspace
+        .write()
+        .claim_next(f.first, "worker-0", "mock", 1800)
+        .unwrap();
+    let fence = f.app.workspace.read().nodes[&intent].fence;
+    let ctx = ToolContext::worker(f.first, intent, fence, "worker-0");
+    let mut pending = Vec::new();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for command in ["whoami --version", "find . -name notes"] {
+            let refused = f
+                .app
+                .runtime()
+                .call(&ctx, "bash", serde_json::json!({"command": command}))
+                .await;
+            match refused.error {
+                Some(ToolError::ApprovalPending(id)) => pending.push(id),
+                other => panic!("{command}: {other:?} {}", refused.output),
+            }
+        }
+    });
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0);
+    f.click("ws-4");
+    // a command is shown with its risk, and can be allowed once or for good.
+    let shown = f.rendered();
+    assert!(shown.iter().any(|line| line.contains("whoami --version")));
+    // both requests carry their buttons, keyed by the full request id.
+    for id in &pending {
+        assert!(f.shell.find(&format!("approval-always-{id}")).is_some());
+    }
+    assert!(!shown.iter().any(|line| line.contains("input withheld")));
+    f.click(&format!("approval-always-{}", pending[0]));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let rules: Vec<_> = f
+        .app
+        .intercept_rules()
+        .into_iter()
+        .filter(|rule| rule.effect == RuleEffect::Allow)
+        .collect();
+    assert_eq!(rules.len(), 1);
+    assert!(!f.app.approval(pending[0]).unwrap().is_pending());
+    // a program that may never be allowed is refused with its reason, and
+    // the request stays pending.
+    let _ = f.rendered();
+    f.click(&format!("approval-always-{}", pending[1]));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.app.approval(pending[1]).unwrap().is_pending());
+    assert_eq!(f.app.intercept_rules().len(), 1);
+    let shown = f.rendered();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("cannot be always allowed")),
+        "{shown:?}"
+    );
+    // the command of another task is not held once that task is selected.
+    f.click("ws-0");
+    f.click(&format!("task-{}", f.second));
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    assert!(!format!("{:?}", f.shell.state.ui.approval_views).contains("whoami --version"));
+    f.click(&format!("task-{}", f.first));
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    assert!(format!("{:?}", f.shell.state.ui.approval_views).contains("find . -name notes"));
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

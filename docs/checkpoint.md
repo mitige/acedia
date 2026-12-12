@@ -1,8 +1,21 @@
-# checkpoint: the risk of a pending request, and an honest inventory
+# checkpoint: allowing a command once or for good
 
-the working tree is based on `2690b74`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `c70420f`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## allowing a command once or for good
+
+**a pending command could not be allowed from the desktop at all.** the store made only scope requests and questions reviewable. for a command the approvals panel showed `input withheld`, and every allow was refused. a command is what an operator must see in order to allow it, so it is now shown in full. it is withheld, and cannot be allowed, when it is longer than 2048 characters, holds a control character, or contains a word that suggests a credential. such a command is rephrased, not approved unread. a [model test](<../crates/acedia-core/src/model.rs>) covers both sides.
+
+the text of a command is held in the desktop only while its own task is selected. a [desktop test](<../crates/acedia-ui/src/host/selection_tests.rs>) selects a second task and sees the first task's command leave the state. an existing guard that no private input enters the request views caught this: a command of another task had been held, and the rule above is the fix.
+
+**"always allow" for a pending command** is the second half. the rule is derived from the reviewed command, as in the reference application: the program and its subcommands, from the same fixed table. `git log --oneline` yields the rule `git log`. a pipeline, a list, a redirection, a wrapper program, an expansion or a flag before a subcommand yields no rule, and the reason is shown with the request. the rule is stored, then the request is allowed, so the same command needs no new request. a refused command stays pending and can still be allowed once or denied.
+
+- **the denylist is now identical to the reference.** a program-by-program comparison found four names the earlier port had left out: `.`, `mapfile`, `script` and `trap`. each can run or capture commands. all 189 names are refused whatever their arguments, and no stored rule can extend the list. the command line's typed rules use the same check.
+- **what was observed.** [three tests](<../crates/acedia-core/src/guard.rs>) of the prefix table, of the commands that yield no rule, and of the refusal with its reason. [a runtime test](<../crates/acedia-runtime/src/tests/desk.rs>) saw a rule derived and stored, the request allowed, the same command run again without a request, and three refusals that stored nothing. [a desktop test](<../crates/acedia-ui/src/host/selection_tests.rs>) pressed the button for both cases.
+
+the inventory now counts 4 implemented rows, 101 in progress and 37 planned. [u076](<feature-inventory.md>) is the fourth.
 
 ## the risk of a pending request, and an honest inventory
 
@@ -214,7 +227,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 410 tests passed with no failures or ignores: 73 core, 62 network, 7 local laboratory, 13 integrations, 11 standalone llm, 74 agent, 67 runtime, 75 ui, 9 cli integration and 19 verifier tests. all 401 from the previous checkpoint still passed, with nine additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 416 tests passed with no failures or ignores: 77 core, 62 network, 7 local laboratory, 13 integrations, 11 standalone llm, 74 agent, 68 runtime, 76 ui, 9 cli integration and 19 verifier tests. all 410 from the previous checkpoint still passed, with six additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -254,7 +267,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 3 are marked implemented: received archive verification (u055), the risk of a pending request (u083) and the local test laboratory (u123). 102 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 481 references in its rows, up from 471, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 505 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 4 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083) and the local test laboratory (u123). 101 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 488 references in its rows, up from 481, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 512 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -279,7 +292,11 @@ of the 142 rows, 3 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the approvals scene changed because requests now show their level and reasons. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `e6891fef825658e5913060002fd15034e581671c31efe0cedcc06ee112268bcc`. the llm and verifier hashes did not change. the installer repeated the same 410 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `69b0f8c3b3e297d4892ecb1f13ce1b04e50d032150395a695744ebd4f0c8b47a`. the llm and verifier hashes did not change. the installer repeated the same 416 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the risk of a pending request
+
+the earlier verification compared the same twelve rune scenes. the approvals scene had changed because requests show their level and reasons. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `e6891fef825658e5913060002fd15034e581671c31efe0cedcc06ee112268bcc`. the installer repeated 410 tests before copying binaries.
 
 ## previous installation: a waiting direction without a request
 

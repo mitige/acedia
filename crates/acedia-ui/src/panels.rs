@@ -1685,6 +1685,20 @@ fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                         })
                     },
                 ));
+                // a command can also be allowed for good. the rule holds the
+                // program and its subcommands, never a flag or an expansion,
+                // and a program that may never be allowed is refused.
+                if approval.command {
+                    controls = controls.child(action::<S>(
+                        chip(
+                            &format!("approval-always-{id}"),
+                            "always allow",
+                            false,
+                            theme,
+                        ),
+                        move |s| s.pending_ops.push(UiOp::AlwaysAllow(review)),
+                    ));
+                }
             } else {
                 item = item.child(body_text(
                     "input withheld. this request cannot be allowed here.",

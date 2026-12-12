@@ -2,9 +2,8 @@
 
 mod citations;
 
+use acedia_core::Database;
 use acedia_core::ScopeRule;
-use acedia_core::guard::{RuleEffect, always_allow_denied};
-use acedia_core::{Database, InterceptRule};
 use acedia_llm::{
     CompletionRequest, EnvironmentCredentials, HttpTransport, Message, Pool, Profile, ProviderKind,
     SecretRef,
@@ -786,33 +785,11 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
             }
         }
         TaskCommand::Allow { argv } => {
-            if argv.is_empty() || argv.len() > 8 || argv.iter().any(|arg| arg.is_empty()) {
-                bail!("pass one simple command of at most 8 literal words");
-            }
-            if always_allow_denied(&argv[0]) {
-                bail!(
-                    "program '{}' cannot be always allowed: it can run arbitrary code or cause unbounded damage whatever its arguments",
-                    argv[0]
-                );
-            }
-            let mut rules = runtime.intercept_rules();
-            let words: Vec<String> = argv.iter().map(|word| word.to_lowercase()).collect();
-            let exists = rules.iter().any(|rule| {
-                rule.effect == RuleEffect::Allow
-                    && rule.expression.as_array().is_some_and(|values| {
-                        values
-                            .iter()
-                            .map(|value| value.as_str().unwrap_or_default())
-                            .collect::<Vec<_>>()
-                            == words.iter().map(String::as_str).collect::<Vec<_>>()
-                    })
-            });
-            if !exists {
-                let references: Vec<&str> = words.iter().map(String::as_str).collect();
-                rules.push(InterceptRule::argv(RuleEffect::Allow, &references));
-            }
-            runtime.set_intercept_rules(rules)?;
-            println!("allowed {}", words.join(" "));
+            // every word is checked and a denylisted program is refused with
+            // its reason. the words are stored as typed: a rule matches the
+            // exact words of a command.
+            let words = runtime.allow_words(&argv)?;
+            println!("always allowed {}", words.join(" "));
         }
     }
     Ok(())

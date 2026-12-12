@@ -1218,12 +1218,19 @@
       "invariants": "Allow applies only Bash single simple commands and exact derived prefixes. Interpreters, launchers, package managers, VCS, scanners, orchestration and destructive programs are code-denylisted independent of DB.",
       "integrations": "“Always allow” approval action, seeded persistent tool guard.",
       "acedia": "crates/acedia-core/src/guard.rs",
-      "state": "in_progress",
+      "state": "implemented",
       "verification": [
+        "acedia_core::guard::tests::an_always_allow_prefix_holds_the_program_and_its_subcommands",
+        "acedia_core::guard::tests::no_prefix_is_invented_for_a_command_that_is_not_one_literal_command",
+        "acedia_core::guard::tests::a_denylisted_program_is_refused_with_its_reason",
+        "acedia_core::model::tests::a_pending_command_is_shown_unless_it_cannot_be_read_whole_or_looks_secret",
+        "acedia_runtime::tests::desk::always_allow_derives_a_rule_from_a_pending_command_and_refuses_an_unsafe_one",
+        "acedia_ui::host::selection_tests::a_pending_command_can_be_allowed_for_good_or_be_refused_in_the_panel",
+        "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
         "acedia_core::guard::tests::persistent_allow_never_names_a_code_denied_program",
         "acedia_agent::runtime::tests::bash_runs_one_simple_command_under_intercept_rules"
       ],
-      "remaining": "the code-owned denylist normalizes program names and an argv allow rule applies to one simple command only; the console display of refused rules is missing"
+      "remaining": null
     },
     {
       "id": "U077",

@@ -648,6 +648,30 @@ pub enum ApprovalActor {
     System,
 }
 
+/// the longest command shown whole for review.
+const COMMAND_REVIEW_LIMIT: usize = 2048;
+
+/// words that suggest a request carries a credential. a request containing
+/// one is withheld rather than shown or granted.
+const SECRET_MARKERS: [&str; 11] = [
+    "password",
+    "passwd",
+    "bearer",
+    "api key",
+    "secret",
+    "token",
+    "cookie",
+    "credential",
+    "authorization",
+    "private key",
+    "sk-",
+];
+
+fn looks_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    SECRET_MARKERS.iter().any(|key| lower.contains(key))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     pub id: Id,
@@ -800,6 +824,17 @@ impl Approval {
         if self.target.is_some() {
             return self.scope_host();
         }
+        if self.subject == "bash" {
+            // a command is what the operator must see to allow it. it is
+            // withheld when it is too long to read as a whole, when it holds
+            // a control character, or when something in it looks like a
+            // secret: such a command is rephrased, never approved unread.
+            let readable = !self.detail.trim().is_empty()
+                && self.detail.chars().count() <= COMMAND_REVIEW_LIMIT
+                && !self.detail.chars().any(char::is_control)
+                && !looks_secret(&self.detail);
+            return readable.then_some(self.detail.as_str());
+        }
         if self.subject != "operator question"
             || self.node_id.is_none()
             || self.node_fence.is_none()
@@ -812,23 +847,7 @@ impl Approval {
         {
             return None;
         }
-        let lower = self.detail.to_lowercase();
-        if [
-            "password",
-            "passwd",
-            "bearer",
-            "api key",
-            "secret",
-            "token",
-            "cookie",
-            "credential",
-            "authorization",
-            "private key",
-            "sk-",
-        ]
-        .iter()
-        .any(|key| lower.contains(key))
-            || self.detail.split_whitespace().any(|part| part.len() > 40)
+        if looks_secret(&self.detail) || self.detail.split_whitespace().any(|part| part.len() > 40)
         {
             return None;
         }
@@ -1805,6 +1824,45 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_command_is_shown_unless_it_cannot_be_read_whole_or_looks_secret() {
+        let shown = Approval::pending(Id::nil(), "bash", "whoami --version", 10);
+        assert_eq!(shown.review_text(), Some("whoami --version"));
+        // a long token such as a url is no reason to withhold a command.
+        let url = format!("curl https://fixture.invalid/{}", "a".repeat(80));
+        let shown = Approval::pending(Id::nil(), "bash", &url, 10);
+        assert_eq!(shown.review_text(), Some(url.as_str()));
+        let limit = format!("echo {}", "a".repeat(COMMAND_REVIEW_LIMIT - 5));
+        assert!(
+            Approval::pending(Id::nil(), "bash", &limit, 10)
+                .review_text()
+                .is_some()
+        );
+        for withheld in [
+            "private-command --token secret",
+            "curl -H 'authorization: bearer fixture' https://fixture.invalid/",
+            "cat ~/.aws/credentials",
+            "echo \"cookie: session=fixture\"",
+            "",
+            "   ",
+            "echo line\nbreak",
+        ] {
+            let request = Approval::pending(Id::nil(), "bash", withheld, 10);
+            assert_eq!(request.review_text(), None, "{withheld:?}");
+        }
+        let too_long = format!("echo {}", "a".repeat(COMMAND_REVIEW_LIMIT + 1));
+        assert!(
+            Approval::pending(Id::nil(), "bash", &too_long, 10)
+                .review_text()
+                .is_none()
+        );
+        // a question keeps its own rule: without a confirmed hold it is withheld.
+        assert_eq!(
+            Approval::pending(Id::nil(), "operator question", "is this complete?", 0).review_text(),
+            None
+        );
+    }
 
     #[test]
     fn a_request_is_scored_again_when_it_is_read() {

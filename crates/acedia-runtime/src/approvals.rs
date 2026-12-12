@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 use super::{AppRuntime, RuntimeError, WORKSPACE_ID};
+use acedia_core::guard::{
+    InterceptRule, RuleEffect, always_allow_prefix, check_argv_allow, check_argv_token,
+};
 use acedia_core::store::ApprovalChange;
 use acedia_core::{
     Approval, ApprovalActor, ApprovalDecision, ApprovalReview, GateDecision, Id, NodeStatus,
@@ -135,6 +138,74 @@ impl AppRuntime {
         answer: Option<&str>,
     ) -> Result<Approval, RuntimeError> {
         self.change_approval(review.id, "operator", Some((allow, answer)), Some(review))
+    }
+
+    /// "always allow" for one pending command. the rule is derived from the
+    /// reviewed command: its program and subcommands, never a flag or an
+    /// expansion. a program that may never be allowed is refused with the
+    /// reason and nothing is stored. the rule is stored before this request
+    /// is allowed, so the same command needs no new request afterwards.
+    pub fn always_allow(&self, review: ApprovalReview) -> Result<Vec<String>, RuntimeError> {
+        let approval = self
+            .approval(review.id)
+            .ok_or_else(|| invalid("unknown approval"))?;
+        if approval.review() != review {
+            return Err(invalid("approval changed; review the request again"));
+        }
+        if approval.subject != "bash" {
+            return Err(invalid("always allow applies to pending commands only"));
+        }
+        let prefix = always_allow_prefix(&approval.detail).map_err(|reason| invalid(&reason))?;
+        if let Some(reason) = check_argv_allow(&prefix) {
+            return Err(invalid(&reason));
+        }
+        let mut rules = self.intercept_rules();
+        let stored = rules.iter().any(|rule| {
+            rule.effect == RuleEffect::Allow
+                && rule.expression.as_array().is_some_and(|values| {
+                    values
+                        .iter()
+                        .map(|value| value.as_str().unwrap_or_default())
+                        .eq(prefix.iter().map(String::as_str))
+                })
+        });
+        if !stored {
+            let tokens: Vec<&str> = prefix.iter().map(String::as_str).collect();
+            rules.push(InterceptRule::argv(RuleEffect::Allow, &tokens));
+            self.set_intercept_rules(rules)?;
+        }
+        self.decide_reviewed(review, true, None)?;
+        Ok(prefix)
+    }
+
+    /// stores an allow rule from words the operator typed. every word is
+    /// checked, and a program that may never be allowed is refused.
+    pub fn allow_words(&self, words: &[String]) -> Result<Vec<String>, RuntimeError> {
+        if words.is_empty() || words.len() > acedia_core::guard::ARGV_MAX_TOKENS {
+            return Err(invalid("an allow rule holds between 1 and 8 literal words"));
+        }
+        for word in words {
+            check_argv_token(word).map_err(|reason| invalid(&reason))?;
+        }
+        if let Some(reason) = check_argv_allow(words) {
+            return Err(invalid(&reason));
+        }
+        let mut rules = self.intercept_rules();
+        let stored = rules.iter().any(|rule| {
+            rule.effect == RuleEffect::Allow
+                && rule.expression.as_array().is_some_and(|values| {
+                    values
+                        .iter()
+                        .map(|value| value.as_str().unwrap_or_default())
+                        .eq(words.iter().map(String::as_str))
+                })
+        });
+        if !stored {
+            let tokens: Vec<&str> = words.iter().map(String::as_str).collect();
+            rules.push(InterceptRule::argv(RuleEffect::Allow, &tokens));
+            self.set_intercept_rules(rules)?;
+        }
+        Ok(words.to_vec())
     }
 
     pub fn apply_scope_approval(&self, id: Id, actor: &str) -> Result<(), RuntimeError> {

@@ -326,10 +326,10 @@ fn rule_matches(rule: &InterceptRule, tool: &str, command: &str) -> bool {
 const ALWAYS_ALLOW_DENYLIST: &str = concat!(
     "sh bash zsh dash ksh fish csh tcsh ash mksh rbash pwsh powershell python pypy ipython perl ruby irb ",
     "node deno bun php lua luajit rscript tclsh wish expect awk gawk mawk nawk sed jshell osascript ",
-    "env command builtin exec eval source nohup timeout nice ionice stdbuf setsid chroot unshare nsenter ",
+    "env command builtin exec eval source . mapfile trap nohup timeout nice ionice stdbuf setsid chroot unshare nsenter ",
     "systemd-run su sudo doas pkexec runuser setpriv sg watch busybox toybox xargs parallel make gmake ",
     "find ssh scp sftp rsync socat ncat nc netcat flock strace ltrace gdb ",
-    "taskset chrt unbuffer rlwrap firejail bwrap proot proxychains torsocks tar zip vim vi nvim emacs less more man tmux ",
+    "taskset chrt unbuffer rlwrap firejail bwrap proot proxychains torsocks script tar zip vim vi nvim emacs less more man tmux ",
     "npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go ",
     "mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak ",
     "git cmake ctest cpack ",
@@ -375,6 +375,120 @@ pub fn always_allow_denied(program: &str) -> bool {
     ALWAYS_ALLOW_DENYLIST
         .split_whitespace()
         .any(|denied| denied == argv_program_name(program))
+}
+
+/// the reason shown when an allow rule names a program that may never be
+/// allowed. `None` when the rule may be stored.
+pub fn check_argv_allow(tokens: &[String]) -> Option<String> {
+    tokens.first().filter(|program| always_allow_denied(program)).map(|program| {
+        format!(
+            "program {program:?} cannot be always allowed: it can run arbitrary code or cause unbounded damage whatever its arguments"
+        )
+    })
+}
+
+/// how many leading tokens of a command form its prefix: the program and its
+/// subcommands. the longest entry that matches the start of the command wins;
+/// a program that is not listed takes one token. the table is code-owned. it
+/// derives a prefix and nothing else: the checks are in `always_allow_prefix`.
+const ARGV_ARITY: [(&str, usize); 25] = [
+    ("cat", 1),
+    ("cd", 1),
+    ("ls", 1),
+    ("rm", 1),
+    ("grep", 1),
+    ("head", 1),
+    ("tail", 1),
+    ("echo", 1),
+    ("pwd", 1),
+    ("find", 1),
+    ("curl", 1),
+    ("wget", 1),
+    ("nmap", 1),
+    ("git", 2),
+    ("npm", 2),
+    ("docker", 2),
+    ("kubectl", 2),
+    ("terraform", 2),
+    ("npm run", 3),
+    ("docker compose", 3),
+    ("kubectl rollout", 3),
+    ("git config", 3),
+    ("gcloud", 3),
+    ("gh", 3),
+    ("aws", 3),
+];
+
+/// the longest an allow rule may be.
+pub const ARGV_MAX_TOKENS: usize = 8;
+
+/// the number of leading tokens that form the prefix of a command. the table
+/// is keyed by program name, so a path-qualified program uses the arity of its
+/// bare name.
+pub fn argv_prefix_len(tokens: &[String]) -> usize {
+    let Some(first) = tokens.first() else {
+        return 0;
+    };
+    let program = argv_program_name(first);
+    for length in (1..=tokens.len()).rev() {
+        let mut key = program.clone();
+        for token in &tokens[1..length] {
+            key.push(' ');
+            key.push_str(token);
+        }
+        if let Some((_, arity)) = ARGV_ARITY.iter().find(|(name, _)| *name == key) {
+            return (*arity).min(tokens.len());
+        }
+    }
+    1
+}
+
+/// the rule for one token of an allow rule: not empty, not a flag, and free
+/// of shell metacharacters and whitespace.
+pub fn check_argv_token(token: &str) -> Result<(), String> {
+    if token.is_empty() {
+        return Err("a token is empty".into());
+    }
+    if token.starts_with('-') {
+        return Err(format!(
+            "token {token:?} is a flag; a prefix holds the program and its subcommands only"
+        ));
+    }
+    if token
+        .contains(|character: char| ";&|><`$()".contains(character) || character.is_whitespace())
+    {
+        return Err(format!(
+            "token {token:?} contains a shell metacharacter or a space"
+        ));
+    }
+    Ok(())
+}
+
+/// derives the allow rule an "always allow" of one command would create: one
+/// simple command, with a prefix of literal words. anything else yields no
+/// rule rather than an invented one: a compound command, a wrapper program,
+/// an expansion, or a flag before a subcommand.
+pub fn always_allow_prefix(command: &str) -> Result<Vec<String>, String> {
+    let commands = simple_commands(command)
+        .map_err(|_| "the command does not parse as one simple command".to_owned())?;
+    let [single] = commands.as_slice() else {
+        return Err("always allow applies to one simple command".into());
+    };
+    if single.opaque {
+        return Err("a token of the command is not literal text".into());
+    }
+    if is_wrapper(&single.argv) {
+        return Err("the program is a wrapper that runs its arguments as a command".into());
+    }
+    let tokens = &single.argv;
+    let prefix = &tokens[..argv_prefix_len(tokens).min(ARGV_MAX_TOKENS)];
+    for token in prefix {
+        check_argv_token(token)?;
+    }
+    if prefix.is_empty() {
+        return Err("no prefix can be derived from this command".into());
+    }
+    Ok(prefix.to_vec())
 }
 
 #[derive(Clone, Debug)]
@@ -958,6 +1072,95 @@ mod tests {
         // handlers trim and lowercase an operator's rule before this check.
         assert!(scope_pattern_valid(" example.test "));
         assert!(!scope_pattern_valid(" EXAMPLE.test "));
+    }
+
+    #[test]
+    fn an_always_allow_prefix_holds_the_program_and_its_subcommands() {
+        // the table gives each program an arity: git takes two tokens, so a
+        // subcommand is part of its rule.
+        assert_eq!(
+            always_allow_prefix("git log --oneline").unwrap(),
+            ["git", "log"]
+        );
+        // a longer entry wins: "git config" takes three.
+        assert_eq!(
+            always_allow_prefix("git config user.name").unwrap(),
+            ["git", "config", "user.name"]
+        );
+        // a path-qualified program has the arity of its bare name. the rule
+        // keeps the token as written, as the reference does.
+        assert_eq!(
+            always_allow_prefix("/usr/bin/git push origin main").unwrap(),
+            ["/usr/bin/git", "push"]
+        );
+        assert_eq!(
+            always_allow_prefix("npm run build").unwrap(),
+            ["npm", "run", "build"]
+        );
+        assert_eq!(
+            always_allow_prefix("docker compose up -d").unwrap(),
+            ["docker", "compose", "up"]
+        );
+        assert_eq!(
+            always_allow_prefix("kubectl rollout undo deploy/web").unwrap(),
+            ["kubectl", "rollout", "undo"]
+        );
+        assert_eq!(always_allow_prefix("ls -la /tmp").unwrap(), ["ls"]);
+        // a program that is not listed takes one token.
+        assert_eq!(always_allow_prefix("whoami --version").unwrap(), ["whoami"]);
+        assert_eq!(argv_prefix_len(&[]), 0);
+        assert_eq!(argv_prefix_len(&["/usr/bin/GIT".into(), "log".into()]), 2);
+    }
+
+    #[test]
+    fn no_prefix_is_invented_for_a_command_that_is_not_one_literal_command() {
+        for (command, reason) in [
+            ("ls; whoami", "one simple command"),
+            ("ls | tee out.txt", "one simple command"),
+            ("echo $HOME", "not literal"),
+            ("env whoami", "wrapper"),
+            ("sudo whoami", "wrapper"),
+            ("git -C /repo push", "is a flag"),
+            ("", "one simple command"),
+        ] {
+            let refusal = always_allow_prefix(command).unwrap_err();
+            assert!(refusal.contains(reason), "{command}: {refusal}");
+        }
+        // a redirection never becomes a rule.
+        assert!(always_allow_prefix("echo done > out.txt").is_err());
+    }
+
+    #[test]
+    fn a_denylisted_program_is_refused_with_its_reason() {
+        let reason = check_argv_allow(&["sh".into(), "-c".into()]).unwrap();
+        assert!(
+            reason.starts_with("program \"sh\" cannot be always allowed"),
+            "{reason}"
+        );
+        assert!(reason.contains("whatever its arguments"));
+        // the name is normalised before it is compared.
+        for program in [
+            "python3.11",
+            "sqlmap.py",
+            "nmap.exe",
+            "mkfs.ext4",
+            "/usr/bin/sudo",
+            "PIP3",
+            // the four names the first port of the list had left out.
+            ".",
+            "mapfile",
+            "trap",
+            "script",
+        ] {
+            assert!(check_argv_allow(&[program.into()]).is_some(), "{program}");
+        }
+        assert!(check_argv_allow(&["whoami".into()]).is_none());
+        assert!(check_argv_allow(&[]).is_none());
+        for token in ["", "-x", "a;b", "a b", "a|b", "`x`", "$(x)"] {
+            assert!(check_argv_token(token).is_err(), "{token:?}");
+        }
+        assert!(check_argv_token("whoami").is_ok());
+        assert!(check_argv_token("config").is_ok());
     }
 
     #[test]

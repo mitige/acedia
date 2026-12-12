@@ -1089,3 +1089,150 @@ fn a_direction_waiting_on_an_answerable_request_is_answered_in_review() {
         acedia_core::ApprovalDecision::Pending
     );
 }
+
+#[tokio::test]
+async fn always_allow_derives_a_rule_from_a_pending_command_and_refuses_an_unsafe_one() {
+    use acedia_core::ApprovalDecision;
+    use acedia_core::guard::RuleEffect;
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    app.select_execution(ExecutionChoice::LocalDevelopment)
+        .unwrap();
+    app.start(task).unwrap();
+    let intent = app
+        .workspace
+        .write()
+        .claim_next(task, "worker-0", "mock", 1800)
+        .unwrap();
+    let fence = app.workspace.read().nodes[&intent].fence;
+    let ctx = acedia_agent::ToolContext::worker(task, intent, fence, "worker-0");
+    let allow_rules = || -> Vec<Vec<String>> {
+        app.intercept_rules()
+            .into_iter()
+            .filter(|rule| rule.effect == RuleEffect::Allow)
+            .map(|rule| {
+                rule.expression
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .collect()
+    };
+    // a simple command waits for the operator.
+    let pending = app
+        .runtime()
+        .call(&ctx, "bash", json!({"command": "whoami --version"}))
+        .await;
+    let Some(acedia_agent::ToolError::ApprovalPending(first)) = pending.error else {
+        panic!("{}", pending.output);
+    };
+    assert!(app.intercept_rules().is_empty());
+    // "always allow" derives the rule from the command, stores it and allows
+    // this request.
+    let review = app.approval(first).unwrap().review();
+    assert_eq!(app.always_allow(review).unwrap(), vec!["whoami".to_owned()]);
+    assert_eq!(allow_rules(), [["whoami".to_owned()]]);
+    assert_eq!(
+        app.approval(first).unwrap().decision,
+        ApprovalDecision::Allowed
+    );
+    // the same command needs no new request afterwards.
+    let again = app
+        .runtime()
+        .call(&ctx, "bash", json!({"command": "whoami --version"}))
+        .await;
+    assert!(again.ok, "{}", again.output);
+    // a wrapper program yields no rule at all, and the request stays
+    // pending.
+    let pending = app
+        .runtime()
+        .call(&ctx, "bash", json!({"command": "env whoami"}))
+        .await;
+    let Some(acedia_agent::ToolError::ApprovalPending(wrapper)) = pending.error else {
+        panic!("{}", pending.output);
+    };
+    let review = app.approval(wrapper).unwrap().review();
+    assert!(
+        app.always_allow(review)
+            .unwrap_err()
+            .to_string()
+            .contains("wrapper")
+    );
+    assert!(app.approval(wrapper).unwrap().is_pending());
+    // a denylisted program that is no wrapper is refused with its reason.
+    // nothing is stored and the request stays pending.
+    let pending = app
+        .runtime()
+        .call(&ctx, "bash", json!({"command": "find . -name notes"}))
+        .await;
+    let Some(acedia_agent::ToolError::ApprovalPending(second)) = pending.error else {
+        panic!("{}", pending.output);
+    };
+    let review = app.approval(second).unwrap().review();
+    let refused = app.always_allow(review).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("program \"find\" cannot be always allowed"),
+        "{refused}"
+    );
+    assert_eq!(allow_rules().len(), 1);
+    assert!(app.approval(second).unwrap().is_pending());
+    // a decided request is not reviewed again.
+    let decided = app.approval(first).unwrap().review();
+    assert!(app.always_allow(decided).is_err());
+    // a request that is not a command has no rule to derive.
+    let scope =
+        app.workspace
+            .write()
+            .request_scope(task, "task scope", "10.0.0.9", "fixture request");
+    assert!(
+        app.always_allow(app.approval(scope).unwrap().review())
+            .unwrap_err()
+            .to_string()
+            .contains("pending commands only")
+    );
+    // words typed by an operator are checked the same way.
+    for words in [
+        vec!["sudo".to_owned()],
+        vec!["-x".to_owned()],
+        vec!["a;b".to_owned()],
+        vec!["a b".to_owned()],
+    ] {
+        assert!(app.allow_words(&words).is_err(), "{words:?}");
+    }
+    // a version control program may never be allowed, typed or pending.
+    assert!(
+        app.allow_words(&["git".to_owned(), "log".to_owned()])
+            .is_err()
+    );
+    assert_eq!(
+        app.allow_words(&["uniq".to_owned(), "-c".to_owned()])
+            .unwrap_err()
+            .to_string(),
+        "token \"-c\" is a flag; a prefix holds the program and its subcommands only"
+    );
+    assert_eq!(
+        app.allow_words(&["uniq".to_owned()]).unwrap(),
+        vec!["uniq".to_owned()]
+    );
+    app.allow_words(&["uniq".to_owned()]).unwrap();
+    assert_eq!(allow_rules().len(), 2);
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "intercept_rules")
+            .count(),
+        2
+    );
+}

@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 3 are `implemented` (u055, u083 and u123), 102 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 4 are `implemented` (u055, u076, u083 and u123), 101 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -81,7 +81,7 @@ of 142 source-backed rows, 3 are `implemented` (u055, u083 and u123), 102 are `i
 | U073 | `traffic/transparent*.go` | `crates/acedia-net/src/transparent.rs` | planned |
 | U074 | `traffic/pace.go`, `egress/pace.go` | `crates/acedia-net/src/traffic.rs` | in_progress |
 | U075 | `intercept/intercept.go` | `crates/acedia-core/src/guard.rs` | in_progress |
-| U076 | `intercept/alwaysallow_denylist.go` | `crates/acedia-core/src/guard.rs` | in_progress |
+| U076 | `intercept/alwaysallow_denylist.go` | `crates/acedia-core/src/guard.rs` | implemented |
 | U077 | `intercept/persistence.go`, `db/intercept_persistence_seed.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U078 | `intercept/target_extract.go`, `intercept/target.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U079 | `intercept/target_gate.go`, `intercept/target_request.go` | `crates/acedia-core/src/guard.rs` | in_progress |

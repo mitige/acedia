@@ -197,6 +197,8 @@ pub struct TrafficView {
 pub struct ApprovalView {
     pub review: ApprovalReview,
     pub subject: &'static str,
+    /// the request is a command, so a rule can be derived from it.
+    pub command: bool,
     pub text: Option<String>,
     pub decision: ApprovalDecision,
     /// the risk line and its reasons, computed again when the request is read.
@@ -208,7 +210,10 @@ pub struct ApprovalView {
 }
 
 impl ApprovalView {
-    pub(crate) fn list(project: &Workspace) -> Vec<Self> {
+    /// the requests of the workspace for review. a command is held in full
+    /// only while its own task is selected: the text of another task's
+    /// command never enters the desktop state.
+    pub(crate) fn list(project: &Workspace, selected: Option<Uuid>) -> Vec<Self> {
         let holds = project.waiting_questions();
         let mut requests: Vec<_> = project.approvals.values().collect();
         requests.sort_by_key(|a| std::cmp::Reverse((a.decided_at.unwrap_or(a.created_at), a.id)));
@@ -221,11 +226,14 @@ impl ApprovalView {
                 Self {
                     review: a.review(),
                     subject: a.review_subject(),
+                    command: a.subject == "bash",
                     read_only: !a.can_review(&holds),
-                    text: if a.can_review(&holds) {
-                        a.review_text().map(str::to_owned)
-                    } else {
+                    text: if !a.can_review(&holds)
+                        || (a.subject == "bash" && Some(a.task_id) != selected)
+                    {
                         None
+                    } else {
+                        a.review_text().map(str::to_owned)
                     },
                     decision: a.decision,
                     risk: report.line(),
@@ -273,6 +281,8 @@ pub enum UiOp {
         review: ApprovalReview,
         allow: bool,
     },
+    /// stores an allow rule derived from the reviewed command and allows it.
+    AlwaysAllow(ApprovalReview),
     RefreshTraffic(TaskTarget),
     CheckModels,
     SaveProfile,
@@ -507,6 +517,7 @@ impl AppState {
         self.selected_task = next;
         self.selected_node = None;
         self.receipts = None;
+        self.approval_views = ApprovalView::list(&self.project, next);
         self.approval_error.clone_from(&self.workspace_error);
         self.task_error = None;
         self.direction_notice = None;
@@ -540,6 +551,7 @@ impl AppState {
                     | UiOp::ExportReport(_)
                     | UiOp::ExportFinding(_)
                     | UiOp::Decide { .. }
+                    | UiOp::AlwaysAllow(_)
             ) {
                 *op = UiOp::SelectionChanged;
             }
@@ -620,7 +632,7 @@ impl AppState {
         let finding_views = Self::project_findings(&mut project);
         let panels = Self::default_panels();
         let next_z = panels.iter().map(|p| p.z_order).max().unwrap_or(0) + 1;
-        let approval_views = ApprovalView::list(&project);
+        let approval_views = ApprovalView::list(&project, selected_task);
         let mut state = Self {
             dark: true,
             panels_locked: true,
@@ -787,7 +799,7 @@ impl AppState {
         question.created_at = 1;
         state.project.approvals.insert(scope.id, scope);
         state.project.approvals.insert(question.id, question);
-        state.approval_views = ApprovalView::list(&state.project);
+        state.approval_views = ApprovalView::list(&state.project, state.selected_task);
     }
 
     pub fn named_scene(name: &str) -> Self {
