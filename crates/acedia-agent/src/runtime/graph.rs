@@ -363,6 +363,63 @@ pub(crate) fn graph_overview(
     Ok(HandlerOutput::read(value))
 }
 
+/// the longest summary in a brief. the whole node is read through `node_detail`.
+const BRIEF_SUMMARY: usize = 160;
+/// the longest summary of one reference of a direction.
+const CONTEXT_SUMMARY: usize = 200;
+/// how many recent facts and findings a brief lists.
+const BRIEF_RECENT: usize = 5;
+const BRIEF_GOALS: usize = 50;
+const BRIEF_INTENTS: usize = 100;
+const BRIEF_HYPOTHESES: usize = 20;
+const BRIEF_HINTS: usize = 20;
+const CONTEXT_ASSETS: usize = 20;
+const CONTEXT_DEFAULT_LIMIT: u64 = 16;
+const CONTEXT_MAX_LIMIT: u64 = 50;
+
+/// a summary cut to its limit on a character boundary.
+fn trimmed_summary(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        text.to_owned()
+    } else {
+        let kept: String = text.chars().take(limit).collect();
+        format!("{kept}…")
+    }
+}
+
+/// one line about a node: its title, and its body when it has one.
+fn node_summary(node: &ExplorationNode, limit: usize) -> String {
+    let body = node.body.trim();
+    let text = if body.is_empty() {
+        node.title.trim().to_owned()
+    } else {
+        format!("{}: {}", node.title.trim(), body)
+    };
+    trimmed_summary(&text, limit)
+}
+
+/// the newest nodes of one kind, at most `limit` of them.
+fn recent(
+    workspace: &Workspace,
+    task_id: Id,
+    kind: NodeKind,
+    limit: usize,
+) -> Vec<&ExplorationNode> {
+    let mut nodes: Vec<&ExplorationNode> = workspace
+        .nodes
+        .values()
+        .filter(|node| node.task_id == task_id && node.kind == kind)
+        .collect();
+    nodes.sort_by_key(|node| std::cmp::Reverse((node.created_at, node.id)));
+    nodes.truncate(limit);
+    nodes
+}
+
+/// a compact summary of the task for coordination: what is open, who holds
+/// it, what was learned last. every line is bounded, so a worker coordinates
+/// without reading the graph or the traces of other workers. summaries can
+/// carry target text, so the whole brief is framed as data.
 pub(crate) fn task_brief(
     runtime: &ToolRuntime,
     ctx: &ToolContext,
@@ -373,48 +430,170 @@ pub(crate) fn task_brief(
         .tasks
         .get(&ctx.task_id)
         .ok_or_else(|| ToolError::NotAuthorized("unknown task".into()))?;
-    Ok(HandlerOutput::read(json!({
+    let goals: Vec<Value> = workspace
+        .open_goals(ctx.task_id)
+        .into_iter()
+        .take(BRIEF_GOALS)
+        .filter_map(|id| workspace.nodes.get(&id))
+        .map(|node| {
+            json!({
+                "id": node.id,
+                "state": node.status.label(),
+                "summary": node_summary(node, BRIEF_SUMMARY),
+            })
+        })
+        .collect();
+    // a direction that is open, waiting or held, and the worker that holds it.
+    let mut intents: Vec<&ExplorationNode> = workspace
+        .nodes
+        .values()
+        .filter(|node| {
+            node.task_id == ctx.task_id
+                && node.kind == NodeKind::Intent
+                && matches!(
+                    node.status,
+                    NodeStatus::Open
+                        | NodeStatus::Queued
+                        | NodeStatus::Claimed
+                        | NodeStatus::Waiting
+                        | NodeStatus::Paused
+                )
+        })
+        .collect();
+    intents.sort_by_key(|node| std::cmp::Reverse((node.created_at, node.id)));
+    intents.truncate(BRIEF_INTENTS);
+    let intents: Vec<Value> = intents
+        .iter()
+        .map(|node| {
+            json!({
+                "id": node.id,
+                "state": node.status.label(),
+                "summary": node_summary(node, BRIEF_SUMMARY),
+                "holder": node.assignee,
+            })
+        })
+        .collect();
+    // a hypothesis that is still being tested.
+    let hypotheses: Vec<Value> = workspace
+        .hypotheses
+        .values()
+        .filter(|hypothesis| {
+            hypothesis.task_id == ctx.task_id
+                && matches!(
+                    hypothesis.status,
+                    HypothesisStatus::Open
+                        | HypothesisStatus::Testing
+                        | HypothesisStatus::Stalled
+                        | HypothesisStatus::DeferredToHuman
+                )
+        })
+        .take(BRIEF_HYPOTHESES)
+        .map(|hypothesis| {
+            json!({
+                "id": hypothesis.id,
+                "state": hypothesis.status.label(),
+                "summary": trimmed_summary(&format!("{}: {}", hypothesis.title, hypothesis.claim), BRIEF_SUMMARY),
+            })
+        })
+        .collect();
+    let facts: Vec<Value> = recent(&workspace, ctx.task_id, NodeKind::Fact, BRIEF_RECENT)
+        .iter()
+        .map(|node| json!({"id": node.id, "summary": node_summary(node, BRIEF_SUMMARY)}))
+        .collect();
+    let findings: Vec<Value> = recent(&workspace, ctx.task_id, NodeKind::Finding, BRIEF_RECENT)
+        .iter()
+        .map(|node| json!({"id": node.id, "summary": node_summary(node, BRIEF_SUMMARY)}))
+        .collect();
+    let hints: Vec<String> = recent(&workspace, ctx.task_id, NodeKind::Hint, BRIEF_HINTS)
+        .iter()
+        .map(|node| trimmed_summary(&node.body, BRIEF_SUMMARY))
+        .collect();
+    Ok(HandlerOutput::untrusted(json!({
         "id": task.id,
         "title": task.title,
         "phase": task.phase.label(),
         "category": task.category,
         "scope": scope_patterns(&workspace, ctx.task_id),
         "constraints": task.constraints,
-        "goals": workspace.open_goals(ctx.task_id)
-            .into_iter()
-            .filter_map(|id| workspace.nodes.get(&id))
-            .map(|node| json!({"id": node.id, "title": node.title, "body": node.body}))
-            .collect::<Vec<_>>(),
-        "hints": workspace.nodes.values()
-            .filter(|node| node.task_id == ctx.task_id && node.kind == NodeKind::Hint)
-            .map(|node| node.body.clone())
-            .collect::<Vec<_>>(),
+        "active_goals": goals,
+        "open_and_running_intents": intents,
+        "open_hypotheses": hypotheses,
+        "last_facts": facts,
+        "last_findings": findings,
+        "hints": hints,
+        "instruction": "use this summary to coordinate with other workers instead of reading their traces. read a whole node through node_detail before you rely on it.",
     })))
 }
 
+/// the evidence a direction was given: the nodes it derives from, newest
+/// first, one page at a time. the page is read independently of the graph
+/// window, so a worker sees what its direction references without reading the
+/// whole graph. summaries can carry target text, so the page is framed as data.
 pub(crate) fn intent_context(
     runtime: &ToolRuntime,
     ctx: &ToolContext,
     args: &Value,
 ) -> Result<HandlerOutput, ToolError> {
-    let intent_id = required_id(args, "intent_id")?;
+    let intent_id = optional_id(args, "intent_id")?
+        .or(ctx.intent_id)
+        .ok_or_else(|| {
+            ToolError::InvalidInput(
+                "intent_id is required: no direction is assigned to this caller".into(),
+            )
+        })?;
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => CONTEXT_DEFAULT_LIMIT,
+        Some(value) => value
+            .as_u64()
+            .filter(|limit| (1..=CONTEXT_MAX_LIMIT).contains(limit))
+            .ok_or_else(|| {
+                ToolError::InvalidInput(format!("limit must be between 1 and {CONTEXT_MAX_LIMIT}"))
+            })?,
+    };
     let workspace = runtime.workspace.read();
     let node = workspace
         .nodes
         .get(&intent_id)
-        .ok_or_else(|| ToolError::InvalidInput("unknown intent".into()))?;
+        .filter(|node| node.kind == NodeKind::Intent)
+        .ok_or_else(|| ToolError::InvalidInput("intent_id must name an intent".into()))?;
     if node.task_id != ctx.task_id {
         return Err(ToolError::InvalidInput(
             "intent belongs to another task".into(),
         ));
     }
-    let yields: Vec<Id> = workspace.children_of(intent_id, acedia_core::EdgeKind::Yields);
-    let parents: Vec<Value> = workspace
+    // the references of the direction, newest first.
+    let mut references: Vec<&ExplorationNode> = workspace
         .parents_of(intent_id, acedia_core::EdgeKind::DerivedFrom)
         .into_iter()
         .filter_map(|id| workspace.nodes.get(&id))
-        .map(|parent| {
-            json!({"id": parent.id, "kind": parent.kind.label(), "title": parent.title, "body": parent.body})
+        .collect();
+    references.sort_by_key(|reference| std::cmp::Reverse((reference.created_at, reference.id)));
+    let before = optional_id(args, "before")?;
+    let start = match before {
+        None => 0,
+        Some(cursor) => {
+            let position = references
+                .iter()
+                .position(|reference| reference.id == cursor)
+                .ok_or_else(|| {
+                    ToolError::InvalidInput("before must name a reference of this intent".into())
+                })?;
+            position + 1
+        }
+    };
+    let total = references.len();
+    let page = &references[start..start.saturating_add(limit as usize).min(total)];
+    let has_more = start + page.len() < total;
+    let page: Vec<Value> = page
+        .iter()
+        .map(|reference| {
+            json!({
+                "id": reference.id,
+                "kind": reference.kind.label(),
+                "state": reference.status.label(),
+                "title": reference.title,
+                "summary": node_summary(reference, CONTEXT_SUMMARY),
+            })
         })
         .collect();
     let assets: Vec<Value> = workspace
@@ -422,20 +601,27 @@ pub(crate) fn intent_context(
         .iter()
         .filter(|(node_id, _)| *node_id == intent_id)
         .filter_map(|(_, asset_id)| workspace.assets.get(asset_id))
+        .take(CONTEXT_ASSETS)
         .map(|asset| json!({"id": asset.id, "type": kind_label(asset.kind), "value": asset.value}))
         .collect();
     let hypothesis = node
         .hypothesis_id
         .and_then(|id| workspace.hypotheses.get(&id))
         .map(hypothesis_view);
-    Ok(HandlerOutput::read(json!({
-        "intent": {"id": node.id, "title": node.title, "body": node.body, "state": node.status.label()},
-        "parents": parents,
-        "yields": yields,
+    let mut reply = json!({
+        "intent": {"id": node.id, "title": node.title, "summary": node_summary(node, CONTEXT_SUMMARY), "state": node.status.label()},
+        "references": page,
+        "total": total,
+        "has_more": has_more,
         "assets": assets,
         "hypothesis": hypothesis,
         "constraints": workspace.tasks.get(&ctx.task_id).map(|task| task.constraints.clone()).unwrap_or_default(),
-    })))
+        "instruction": "these are the evidence nodes this direction was given. read the whole of one through node_detail before you rely on its summary. a truncated read is no proof that a source is missing: do not guess another file, repeat the same read or widen the scope.",
+    });
+    if has_more && let Some(last) = reply["references"].as_array().and_then(|page| page.last()) {
+        reply["next_before"] = last["id"].clone();
+    }
+    Ok(HandlerOutput::untrusted(reply))
 }
 
 fn node_detail_in(workspace: &Workspace, task_id: Id, id: Id) -> Result<HandlerOutput, ToolError> {

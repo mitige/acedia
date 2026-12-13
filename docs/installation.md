@@ -82,6 +82,14 @@ the desktop engine advances every running task in the background: each step lets
 
 the engine leaves a task alone and says why in the tasks panel after three rounds that added nothing, or after three failed steps such as a missing model profile. add a direction to continue an idle task. for a failing one, fix the cause, then stop and run the engine again. stopping does not wait for a step that is inside a model call. tool effects and the workspace still commit separately, as described in the [checkpoint](<checkpoint.md>).
 
+### what a worker is given
+
+a worker starts with its direction and a bounded context for it. `get_intent_context` lists the evidence the direction was given: at most 16 references on a page, newest first, each with one summary of at most 200 characters. the worker turns the page with `before`, and may ask for up to 50 at a time. it reads the whole of a reference through `node_detail`. a caller that has no direction of its own must name one.
+
+to coordinate with other workers, `task_brief` returns one bounded summary of the task: the open goals, the directions that are open, waiting or held with the worker that holds each, the hypotheses still being tested, the five newest facts and the five newest findings, and the hints. every line is at most 160 characters. a finished direction is not listed.
+
+both answers can carry text that came from a target, so both are framed as data for the model. acedia has no host mutation leases and no capability nodes, so the brief lists neither. the inventory follows each of those as its own area.
+
 ## writing to the main agent
 
 the **chat** panel of a live task holds the conversation between you and the main agent of the selected task. choose **write**, type a message and **send** it. sending turns the engine on when it is off, because the answer is produced on the engine's thread: the interface keeps responding while the model works. the message and its answer are stored with the task and survive a restart. the last 200 messages of a task are kept.

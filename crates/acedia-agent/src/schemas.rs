@@ -57,10 +57,20 @@ pub fn parameters(name: &str) -> Value {
     match name {
         "graph_overview" | "task_brief" | "list_goals" | "list_companies" | "list_tasks"
         | "list_worker_traces" | "list_llm_profiles" | "hypothesis_tree" => object(json!({}), &[]),
-        "get_intent_context" | "node_detail" => object(
-            json!({"intent_id": id("intent node id"), "id": id("exploration node id")}),
+        "get_intent_context" => object(
+            json!({
+                "intent_id": id("the direction to read. it defaults to the direction assigned to the caller"),
+                "before": id("a reference id. the page starts after it"),
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "how many references one page holds. the default is 16"
+                }
+            }),
             &[],
         ),
+        "node_detail" => object(json!({"id": id("exploration node id")}), &[]),
         "get_task_node_detail"
         | "get_task_worker_trace"
         | "list_task_findings"

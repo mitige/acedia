@@ -613,9 +613,11 @@
       "acedia": "crates/acedia-agent/src/runtime/graph.rs",
       "state": "in_progress",
       "verification": [
+        "acedia_agent::runtime::tests::a_worker_reads_a_bounded_brief_instead_of_the_graph",
+        "acedia_agent::runtime::tests::a_worker_pages_through_the_evidence_of_its_direction",
         "acedia_agent::engine::tests::worker_tool_calls_execute_through_the_runtime"
       ],
-      "remaining": "task_brief and get_intent_context give each worker a bounded starting context; related-task facts, traces and budgeted asset lists are partial"
+      "remaining": "the brief lists no host lease status and no capability lists, because acedia has neither host mutation leases nor capability nodes. each of those is tracked by its own row. a worker reads the whole of a node through node_detail"
     },
     {
       "id": "U043",
@@ -1042,7 +1044,7 @@
         "acedia_ui::host::selection_tests::a_selected_exchange_is_replayed_on_its_own_thread_and_a_refusal_opens_nothing",
         "local_lab::complete_http_recording_round_trip"
       ],
-      "remaining": "a replay is sent directly and recorded in the traffic book instead of passing through the capture proxy. the proxy's rewrite rules are therefore never applied to a replay: there is no nonce that bypasses them, and a request for the rules to be applied is refused. no agent tool requests a replay. an operator reaches it from the command line and the traffic panel"
+      "remaining": "a replay is sent directly and recorded in the traffic book instead of passing through the capture proxy. the proxy's rewrite rules are therefore never applied to a replay: there is no nonce that bypasses them, and a request for the rules to be applied is refused. an operator reaches it from the command line and the traffic panel. as in the reference, no agent tool requests a replay"
     },
     {
       "id": "U064",

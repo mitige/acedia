@@ -1,8 +1,22 @@
-# checkpoint: replaying a recorded exchange
+# checkpoint: what a worker is given
 
-the working tree is based on `9cc0121`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `138aa8f`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## what a worker is given
+
+**a worker started with whole bodies and no bound.** `task_brief` listed the goals and hints of a task with their full text, and nothing about the other directions of the task. `get_intent_context` required a direction and returned the whole body of every node it derived from. both now follow the reference application: bounded, and framed as data because a summary can carry text that came from a target.
+
+- **the brief.** it lists the open goals, the directions that are open, waiting or held with the worker that holds each one, the hypotheses still being tested, the five newest facts, the five newest findings and the hints. a finished direction is not listed. every line is at most 160 characters. a worker coordinates with it instead of reading the graph or the traces of other workers.
+- **the context of a direction.** it lists the evidence the direction was given, newest first, sixteen to a page. each reference has a summary of at most 200 characters, and the whole node is read through `node_detail`. a worker pages with `before` and may ask for up to fifty. the direction assigned to the caller is the default, so the engine gives every worker this context when it starts.
+- **refusals.** a caller with no direction of its own must name one. a direction of another task is not read. a page size outside 1 to 50 and a cursor that names no reference are refused with their reasons.
+
+**what was observed.** [one test](<../crates/acedia-agent/src/runtime/tests.rs>) gave a task a goal with a body of 600 characters, a claimed direction with a holder, a held direction, a finished one, seven facts and a finding. the brief cut the goal to its limit, named the holder, left out the finished direction and listed the five newest facts newest first. [a second test](<../crates/acedia-agent/src/runtime/tests.rs>) gave a direction six sources and paged through them four and two, then saw each refusal.
+
+**what the brief does not list.** the reference includes the host mutation leases of a task and its capability lists. acedia has neither host leases nor capability nodes, so the brief lists neither. each of those is followed as its own row, and [u042](<feature-inventory.md>) stays in progress and says so.
+
+one record was corrected. the row for replaying an exchange named the absence of an agent tool as a gap. the reference drives a replay from its operator interface alone and has no such tool, so acedia matches it there.
 
 ## replaying a recorded exchange
 
@@ -273,7 +287,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 443 tests passed with no failures or ignores: 83 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 75 agent, 70 runtime, 78 ui, 11 cli integration and 19 verifier tests. all 435 from the previous checkpoint still passed, with eight additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 445 tests passed with no failures or ignores: 83 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 77 agent, 70 runtime, 78 ui, 11 cli integration and 19 verifier tests. all 443 from the previous checkpoint still passed, with two additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -313,7 +327,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 519 references in its rows, up from 510, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 543 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 521 references in its rows, up from 519, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 545 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -338,7 +352,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the traffic scene changed because the panel has a replay button. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `ff727fed6580823f6ddc8d3c955ebb35bc344547de8e0aa727d9c6bf798e7376`. the llm and verifier hashes did not change. the installer repeated the same 443 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes, none of which changed. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `1fa7a3f89953131c3d955e69623aec9bde8eba697eaef4d9acc506b52baf2b54`. the llm and verifier hashes did not change. the installer repeated the same 445 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: replaying a recorded exchange
+
+the earlier verification compared the same twelve rune scenes. the traffic scene had changed because the panel has a replay button. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `ff727fed6580823f6ddc8d3c955ebb35bc344547de8e0aa727d9c6bf798e7376`. the installer repeated 443 tests before copying binaries.
 
 ## previous installation: the proof of a cors claim
 
