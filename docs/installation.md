@@ -94,6 +94,21 @@ acedia --home /path/to/copy task posture
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
 
+### moving recorded traffic to another home
+
+the recorded traffic of a home is sealed with the key of that home, so its files cannot be read in another one. a har document travels, but it holds neither the raw values of sensitive headers nor the labels that keep the trace of a rewritten request. a portable archive holds both.
+
+```sh
+acedia --home /path/to/copy traffic export-archive /path/to/archive --host app.example.com --host api.example.com
+acedia --home /path/to/other/copy traffic import-archive /path/to/archive
+```
+
+an archive is a directory. `traffic.json` holds every exchange with exactly the named hosts, as it is stored, with its labels and the raw values of its headers. the bodies lie beside it in `blobs`, each under the hash of its content, so that two exchanges with one body share one file. a host may be written in any case and with or without its final dot. `--task` narrows the export to one task.
+
+a restore adds the exchanges the home does not hold yet. an exchange the home already holds is left as it is, so a restore can be repeated after a failure and nothing of a live home is replaced by an older copy. a manifest of another version, a body that does not match its hash and a missing body are refused before anything is stored.
+
+the files of an archive are plain on disk, and they hold what was recorded, sensitive headers included. keep an archive where you keep the home, and remove it when it has served.
+
 ### the pace of requests
 
 a noise profile sets how fast requests to one host are sent. it is `off` by default, and then no request waits.

@@ -1417,3 +1417,127 @@ fn cli_sets_the_noise_profile() {
     // a profile that does not exist is refused.
     settings(&["noise", "--profile", "loud"], false);
 }
+
+#[test]
+fn cli_moves_traffic_between_two_homes_in_a_portable_archive() {
+    use acedia_runtime::{CapturedBody, Exchange};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let run = |home: &std::path::Path, args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    // the first home recorded two exchanges.
+    let exchange = |url: &str| Exchange {
+        id: acedia_core::Id::new_v4(),
+        task_id: None,
+        session_id: None,
+        source: "recording proxy".into(),
+        created_at: 10,
+        method: "GET".into(),
+        url: url.into(),
+        request_headers: vec![("authorization".into(), "Bearer local-fixture-token".into())],
+        request_body: CapturedBody::new(Vec::new()),
+        response_status: Some(200),
+        response_headers: Vec::new(),
+        response_body: CapturedBody::new(b"the local answer".to_vec()),
+        duration_ms: 1,
+        parent_id: None,
+        labels: Default::default(),
+        sequence: 0,
+    };
+    let (kept, other) = (
+        exchange("https://app.example.test/a"),
+        exchange("https://other.example.test/b"),
+    );
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(&first, transport).unwrap();
+        let traffic = app.runtime().traffic.as_ref().unwrap();
+        traffic.insert(kept.clone()).unwrap();
+        traffic.insert(other).unwrap();
+    }
+    let archive = root.path().join("archive");
+    let archive_args = ["traffic", "export-archive"];
+    let dir = archive.to_string_lossy().into_owned();
+    // a host names what is exported. both kinds of writing of the host match.
+    let shown = run(
+        &first,
+        &[
+            archive_args[0],
+            archive_args[1],
+            "--host",
+            "APP.example.test.",
+            "--dir",
+            &dir,
+        ],
+        false,
+    );
+    assert!(shown.is_empty());
+    let shown = run(
+        &first,
+        &[
+            archive_args[0],
+            archive_args[1],
+            &dir,
+            "--host",
+            "APP.example.test.",
+        ],
+        true,
+    );
+    assert_eq!(
+        shown,
+        format!("archived 1 of 1 exchanges to {}\n", archive.display())
+    );
+    // a command must name at least one host.
+    run(&first, &[archive_args[0], archive_args[1], &dir], false);
+    // the second home holds nothing yet. it restores the archive.
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(&second, transport).unwrap();
+        assert!(!app.runtime().traffic.as_ref().unwrap().contains(kept.id));
+    }
+    let shown = run(&second, &["traffic", "import-archive", &dir], true);
+    assert_eq!(shown, "restored 1 exchanges, 0 already held\n");
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(&second, transport).unwrap();
+        let traffic = app.runtime().traffic.as_ref().unwrap();
+        let restored = traffic.get(kept.id).expect("the exchange was restored");
+        assert_eq!(restored.response_body.bytes, b"the local answer");
+        assert_eq!(
+            traffic.raw_request_headers(kept.id).unwrap(),
+            vec![(
+                "authorization".to_owned(),
+                "Bearer local-fixture-token".to_owned()
+            )]
+        );
+        // the exchange of the other host was not in the archive.
+        assert_eq!(traffic.list().len(), 1);
+    }
+    // a second restore leaves what the home holds.
+    let shown = run(&second, &["traffic", "import-archive", &dir], true);
+    assert_eq!(shown, "restored 0 exchanges, 1 already held\n");
+    // a directory with no archive is refused.
+    let empty = root.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let empty = empty.to_string_lossy().into_owned();
+    run(&second, &["traffic", "import-archive", &empty], false);
+}

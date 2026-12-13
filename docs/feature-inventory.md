@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 16 are `implemented` (u034, u047, u048, u055, u074, u076, u078, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 89 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 17 are `implemented` (u034, u047, u048, u055, u062, u074, u076, u078, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 88 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ of 142 source-backed rows, 16 are `implemented` (u034, u047, u048, u055, u074, u
 | U059 | `traffic/ca.go`, `traffic/cakey_*.go` | `crates/acedia-net/src/ca.rs` | in_progress |
 | U060 | `traffic/encoding.go`, `traffic/evidence.go` | `crates/acedia-agent/src/runtime/bindings.rs` | in_progress |
 | U061 | `evidence/store.go` (plus `db/finding_traffic*.go`) | `crates/acedia-agent/src/runtime/bindings.rs` | in_progress |
-| U062 | `traffic/archive.go` | `crates/acedia-net/src/traffic.rs` | in_progress |
+| U062 | `traffic/archive.go` | `crates/acedia-net/src/archive.rs` | implemented |
 | U063 | `traffic/replay.go` | `crates/acedia-net/src/traffic.rs` | in_progress |
 | U064 | `traffic/rewrite/*`, `traffic/rewrite_flow.go`, `db/traffic_rewrite.go` | `crates/acedia-net/src/rewrite.rs` | in_progress |
 | U065 | `traffic/hookvm/*`, `server/traffic_hooks.go`, `db/traffic_tamper_hooks.go` | `crates/acedia-net/src/hooks.rs` | planned |

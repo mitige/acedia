@@ -640,6 +640,50 @@ impl TrafficBook {
     }
 
     /// whether an exchange with this id is already stored.
+    /// reads every stored exchange under the one lock of the book, so that
+    /// what is read of them comes from one point in time.
+    pub(crate) fn with_entries<R>(&self, read: impl FnOnce(&BTreeMap<Id, Exchange>) -> R) -> R {
+        read(&self.entries.read())
+    }
+
+    /// stores an exchange restored from an archive. it keeps its identifier,
+    /// its time and its arrival order, and its raw header values are sealed
+    /// again under the key of this home. the numbering of the book goes on
+    /// after it.
+    pub(crate) fn insert_archived(
+        &self,
+        archived: crate::archive::ArchivedExchange,
+        request_body: Vec<u8>,
+        response_body: Vec<u8>,
+    ) -> Result<(), TrafficError> {
+        let mut exchange = archived.exchange;
+        let id = exchange.id;
+        if self.contains(id) {
+            return Err(TrafficError::Replay(
+                "the exchange is already stored".into(),
+            ));
+        }
+        exchange.request_body.bytes = request_body;
+        exchange.response_body.bytes = response_body;
+        self.seal_headers(id, "request", &archived.request_headers)?;
+        self.seal_headers(id, "response", &archived.response_headers)?;
+        exchange.request_headers = sanitize_headers(&archived.request_headers);
+        exchange.response_headers = sanitize_headers(&archived.response_headers);
+        let document = serde_json::to_vec(&exchange)?;
+        let sealed = self
+            .secrets
+            .seal("traffic.exchange", &document)
+            .map_err(|error| TrafficError::Crypto(error.to_string()))?;
+        let digest = format!("{:x}", Sha256::digest(&document));
+        self.write_sealed(&format!("{digest}.traffic"), &sealed)?;
+        self.sequence.fetch_max(
+            exchange.sequence.saturating_add(1),
+            std::sync::atomic::Ordering::AcqRel,
+        );
+        self.entries.write().insert(id, exchange);
+        Ok(())
+    }
+
     pub fn contains(&self, id: Id) -> bool {
         self.entries.read().contains_key(&id)
     }

@@ -683,6 +683,68 @@ impl AppRuntime {
         Ok(replayed)
     }
 
+    /// writes a portable archive of the recorded exchanges with exactly
+    /// these hosts to a directory. an archive travels to another home: it is
+    /// plain on disk, and it holds the raw values of sensitive headers and the
+    /// labels that keep the trace of a rewritten request.
+    pub fn export_traffic_archive(
+        &self,
+        hosts: &[String],
+        task_id: Option<Id>,
+        dir: &Path,
+    ) -> Result<acedia_net::archive::ArchiveExport, RuntimeError> {
+        let traffic = self
+            .runtime()
+            .traffic
+            .as_ref()
+            .ok_or_else(|| RuntimeError::Message("traffic capture is not configured".into()))?;
+        let export = traffic
+            .export_archive(
+                hosts,
+                task_id,
+                dir,
+                acedia_net::archive::ArchiveOptions::bounded(),
+            )
+            .map_err(|error| RuntimeError::Message(error.to_string()))?;
+        self.database.audit(
+            "operator",
+            "traffic_archive_exported",
+            &serde_json::json!({
+                "hosts": hosts,
+                "task_id": task_id,
+                "exported": export.exported,
+                "truncated": export.truncated,
+            }),
+        )?;
+        Ok(export)
+    }
+
+    /// adds the exchanges of an archive the home does not hold yet. an
+    /// exchange the home already holds is left as it is.
+    pub fn import_traffic_archive(
+        &self,
+        dir: &Path,
+    ) -> Result<acedia_net::archive::ArchiveImport, RuntimeError> {
+        let traffic = self
+            .runtime()
+            .traffic
+            .as_ref()
+            .ok_or_else(|| RuntimeError::Message("traffic capture is not configured".into()))?;
+        let imported = traffic
+            .import_archive(dir)
+            .map_err(|error| RuntimeError::Message(error.to_string()))?;
+        self.database.audit(
+            "operator",
+            "traffic_archive_imported",
+            &serde_json::json!({
+                "imported": imported.imported,
+                "skipped": imported.skipped,
+                "failed": imported.failed,
+            }),
+        )?;
+        Ok(imported)
+    }
+
     /// exports the recorded exchanges of one task, or of every task, as har
     /// 1.2. header values are the masked ones of the traffic book.
     pub fn export_har(

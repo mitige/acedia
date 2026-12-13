@@ -1,8 +1,25 @@
-# checkpoint: the pace of requests
+# checkpoint: a portable archive of recorded traffic
 
-the working tree is based on `356adfd`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `d9428b9`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## a portable archive of recorded traffic
+
+**recorded traffic could leave a home only as a har document.** the traffic of a home is sealed with the key of that home, so its files cannot be read in another one. a har document travels, but it holds neither the raw values of sensitive headers nor the labels that keep the trace of a rewritten request, and it decodes bodies in a form of its own. [an archive](<../crates/acedia-net/src/archive.rs>) now holds both.
+
+- **what it is.** a directory. `traffic.json` holds the exchanges with exactly the named hosts, as the home stores them, with their labels and the raw values of their headers. the bodies lie beside it in `blobs`, each under the hash of its content, so that two exchanges with one body share one file and nothing is expanded into the manifest.
+- **how it is read.** the exchanges are read under the one lock of the book, so each body, its headers and its record come from one point in time. they are written in order of time and arrival, and the hosts are read in lower case without the dot that marks a name as fully qualified, so that two exports of the same hosts hold the same exchanges.
+- **how it is restored.** an exchange the home already holds is left as it is. a restore can be repeated after a failure, and nothing of a live home is replaced by an older copy. a manifest of another version, a body that does not match its hash and a missing body are refused before anything is stored.
+- **where to reach it.** `acedia traffic export-archive` and `acedia traffic import-archive`. each leaves an audit row.
+
+**what is plain and what is not.** the files of an archive are plain on disk. they hold what was recorded, sensitive headers included, because an archive sealed with the key of one home could not be read in another. the archive of the reference is plain for the same reason. the guide tells an operator to keep an archive where they keep the home.
+
+**differences from the reference.** that application has two versions of its archive, and the first carried no trace of a rewritten request. acedia has one version. the trace of a rewritten request lives in the labels of an exchange in acedia, and the archive carries it as it is, without inventing a snapshot of a rule.
+
+**what was observed.** [two tests of the archive](<../crates/acedia-net/src/archive.rs>) wrote one in a home and restored it in another with another key, and saw the raw headers opened there, the bodies whole and the labels kept. they saw a home keep an exchange it already held, a limit stop an export, and a manifest of another version, a damaged body and a missing body refused. [a test of the application](<../crates/acedia-runtime/src/tests/desk.rs>) and [a test of the command line](<../crates/acedia-cli/tests/desk.rs>) moved traffic between two homes and saw the audit rows.
+
+the inventory now counts 17 implemented rows, 88 in progress and 37 planned. [u062](<feature-inventory.md>) is the seventeenth.
 
 ## the pace of requests
 
@@ -501,7 +518,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 524 tests passed with no failures or ignores: 110 core, 70 network, 8 local laboratory, 13 integrations, 24 standalone llm, 94 agent, 78 runtime, 89 ui, 19 cli integration and 19 verifier tests. all 516 from the previous checkpoint still passed, with eight additions. one test runs the installed nuclei engine and is skipped where none is installed.
+- 528 tests passed with no failures or ignores: 110 core, 72 network, 8 local laboratory, 13 integrations, 24 standalone llm, 94 agent, 79 runtime, 89 ui, 20 cli integration and 19 verifier tests. all 524 from the previous checkpoint still passed, with four additions. one test runs the installed nuclei engine and is skipped where none is installed.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -541,7 +558,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 592 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 625 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 596 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 629 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -565,7 +582,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the approvals scene changed because the panel has a `noise` row. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `76da034d5989992b8f5ad6790fe9c811a7a7450dbd5fae2aadb4b10fe044a92f`. the llm and verifier hashes did not change. the installer repeated the same 524 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. none changed: this round added a way to move recorded traffic, and nothing that is drawn. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `6b31dc2e721621dc81095ef7d81d505ab1a4b98e32794e1ad47b5d4952a5ea55`. the llm and verifier hashes did not change. the installer repeated the same 528 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the pace of requests
+
+the earlier verification compared the same twelve rune scenes. the approvals scene had changed with the `noise` row. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `76da034d5989992b8f5ad6790fe9c811a7a7450dbd5fae2aadb4b10fe044a92f`. the installer repeated 524 tests before copying binaries.
 
 ## previous installation: the rules of a scope
 

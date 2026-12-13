@@ -2140,3 +2140,100 @@ async fn the_noise_profile_is_set_by_the_operator_and_kept_with_the_home() {
     app.set_noise(NoiseProfile::Off).unwrap();
     assert_eq!(app.noise(), NoiseProfile::Off);
 }
+
+#[tokio::test]
+async fn a_traffic_archive_moves_between_homes_and_leaves_what_a_home_holds() {
+    use acedia_net::archive::ArchiveOptions;
+    use acedia_net::traffic::{CapturedBody, Exchange};
+    let source_home = home();
+    let source = seeded(&source_home);
+    let task = only_task(&source);
+    let traffic = source.runtime().traffic.as_ref().unwrap();
+    let exchange = Exchange {
+        id: Id::new_v4(),
+        task_id: Some(task),
+        session_id: None,
+        source: "recording proxy".into(),
+        created_at: 50,
+        method: "GET".into(),
+        url: "https://app.example.test/login".into(),
+        request_headers: vec![("authorization".into(), "Bearer local-fixture-token".into())],
+        request_body: CapturedBody::new(Vec::new()),
+        response_status: Some(200),
+        response_headers: vec![("content-type".into(), "text/plain".into())],
+        response_body: CapturedBody::new(b"the local answer".to_vec()),
+        duration_ms: 3,
+        parent_id: None,
+        labels: Default::default(),
+        sequence: 0,
+    };
+    let id = exchange.id;
+    traffic.insert(exchange).unwrap();
+    traffic
+        .insert(Exchange {
+            id: Id::new_v4(),
+            url: "https://other.example.test/x".into(),
+            ..serde_json::from_value(serde_json::to_value(traffic.get(id).unwrap()).unwrap())
+                .unwrap()
+        })
+        .unwrap();
+    let archive_dir = source_home.directory.path().join("archive");
+    // the archive holds the exchanges of the named host only.
+    let export = source
+        .export_traffic_archive(&["app.example.test".into()], None, &archive_dir)
+        .unwrap();
+    assert_eq!((export.exported, export.total_matched), (1, 1));
+    assert!(archive_dir.join("traffic.json").is_file());
+    // another home restores it. the exchange is whole: its raw header can be
+    // opened there, under the key of that home.
+    let target_home = home();
+    let target = seeded(&target_home);
+    let imported = target.import_traffic_archive(&archive_dir).unwrap();
+    assert_eq!(
+        (imported.imported, imported.skipped, imported.failed),
+        (1, 0, 0)
+    );
+    let restored = target.runtime().traffic.as_ref().unwrap().get(id).unwrap();
+    assert_eq!(restored.url, "https://app.example.test/login");
+    assert_eq!(restored.task_id, Some(task));
+    assert_eq!(restored.response_body.bytes, b"the local answer");
+    assert_eq!(
+        target
+            .runtime()
+            .traffic
+            .as_ref()
+            .unwrap()
+            .raw_request_headers(id)
+            .unwrap(),
+        vec![(
+            "authorization".to_owned(),
+            "Bearer local-fixture-token".to_owned()
+        )]
+    );
+    // a repeated restore changes nothing.
+    let again = target.import_traffic_archive(&archive_dir).unwrap();
+    assert_eq!((again.imported, again.skipped), (0, 1));
+    // each transfer left an audit row.
+    for (runtime, event) in [
+        (&source, "traffic_archive_exported"),
+        (&target, "traffic_archive_imported"),
+    ] {
+        assert!(
+            runtime
+                .database()
+                .audit_events(None)
+                .unwrap()
+                .iter()
+                .any(|record| record.event == event),
+            "{event}"
+        );
+    }
+    // a directory with no archive is refused with its reason.
+    let empty = tempfile::tempdir().unwrap();
+    let refused = target
+        .import_traffic_archive(empty.path())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no traffic.json"), "{refused}");
+    let _ = ArchiveOptions::bounded();
+}

@@ -2,6 +2,7 @@
 //! authorized traffic capture, egress governance, replay and process isolation boundaries.
 
 pub mod access;
+pub mod archive;
 pub mod ca;
 pub mod egress;
 pub mod har;

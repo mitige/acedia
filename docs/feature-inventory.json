@@ -1048,10 +1048,16 @@
       "behavior": "Portable traffic archive v1/v2 with exact-host export/import.",
       "invariants": "Holds writer lock for consistent rows+blobs; deterministic `(ts,id)` exchanges, sorted distinct rewrite IDs and blobs; v2 records rewrite provenance without fabricating original rule snapshot; existing hot rows win.",
       "integrations": "Task archive package/restore.",
-      "acedia": "crates/acedia-net/src/traffic.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "traffic moves between homes as har 1.2 through the sealed traffic book. there is no portable archive with rewrite provenance or exact-host import"
+      "acedia": "crates/acedia-net/src/archive.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_net::archive::tests::an_archive_holds_whole_exchanges_and_travels_to_another_home",
+        "acedia_net::archive::tests::a_home_keeps_what_it_holds_and_a_damaged_archive_is_refused",
+        "acedia_runtime::tests::desk::a_traffic_archive_moves_between_homes_and_leaves_what_a_home_holds",
+        "cli_moves_traffic_between_two_homes_in_a_portable_archive"
+      ],
+      "remaining": null,
+      "note": "acedia keeps one version of the archive. the exchanges are read under the one lock of the book and written in order of time and arrival. the bodies lie beside the manifest under the hash of their content. the trace of a rewritten request lives in the labels of an exchange in acedia, and the archive carries it as it is, without inventing a snapshot of a rule. the files of an archive are plain on disk, because the traffic of a home is sealed with the key of that home. the archive is reached from the command line"
     },
     {
       "id": "U063",

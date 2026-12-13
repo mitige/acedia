@@ -162,6 +162,21 @@ enum TrafficCommand {
         #[arg(long)]
         task: Option<uuid::Uuid>,
     },
+    #[command(about = "write a portable archive of the exchanges with exactly these hosts")]
+    ExportArchive {
+        /// the directory the archive is written to
+        dir: PathBuf,
+        /// a host whose exchanges are exported. repeat for several hosts
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        #[arg(long)]
+        task: Option<uuid::Uuid>,
+    },
+    #[command(about = "add the exchanges of an archive the home does not hold yet")]
+    ImportArchive {
+        /// the directory the archive was written to
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand, Clone)]
@@ -1403,6 +1418,38 @@ fn run_traffic(runtime: AppRuntime, command: TrafficCommand) -> Result<()> {
         }
         return Ok(());
     }
+    if let TrafficCommand::ExportArchive { dir, hosts, task } = &command {
+        let export = runtime.export_traffic_archive(hosts, *task, dir)?;
+        println!(
+            "archived {} of {} exchanges to {}{}",
+            export.exported,
+            export.total_matched,
+            dir.display(),
+            if export.truncated {
+                format!(", truncated by {}", export.truncated_reason)
+            } else {
+                String::new()
+            }
+        );
+        return Ok(());
+    }
+    if let TrafficCommand::ImportArchive { dir } = &command {
+        let imported = runtime.import_traffic_archive(dir)?;
+        println!(
+            "restored {} exchanges, {} already held{}",
+            imported.imported,
+            imported.skipped,
+            if imported.failed > 0 {
+                format!(", {} failed", imported.failed)
+            } else {
+                String::new()
+            }
+        );
+        for error in imported.errors {
+            println!("failed: {error}");
+        }
+        return Ok(());
+    }
     if let TrafficCommand::ExportHar { path, task } = &command {
         let meta = runtime.export_har(path, *task, HarExportOptions::default())?;
         println!(
@@ -1423,6 +1470,8 @@ fn run_traffic(runtime: AppRuntime, command: TrafficCommand) -> Result<()> {
         // the transfer and message commands returned above.
         TrafficCommand::ImportHar { .. }
         | TrafficCommand::ExportHar { .. }
+        | TrafficCommand::ExportArchive { .. }
+        | TrafficCommand::ImportArchive { .. }
         | TrafficCommand::Messages { .. }
         | TrafficCommand::Diff { .. } => return Ok(()),
     };
