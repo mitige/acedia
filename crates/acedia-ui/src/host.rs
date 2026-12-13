@@ -178,6 +178,8 @@ impl DesktopShell {
             self.ui.select_task(None);
         }
         self.ui.workspace_error = check.as_ref().err().map(|error| error.to_string());
+        // the pace of requests follows what the runtime holds.
+        self.ui.noise = runtime.noise();
         // the count of unfinished tasks without a gate follows what was read.
         self.ui.posture = check
             .map(|_| project.target_gate_posture())
@@ -762,6 +764,15 @@ impl DesktopShell {
                     |_| {},
                     |ui, reason| ui.task_error = Some(reason),
                 ),
+                UiOp::SetNoise(profile) => {
+                    if let Some(runtime) = self.runtime.clone() {
+                        if let Err(reason) = runtime.set_noise(profile) {
+                            self.note("noise_refused", &reason.to_string());
+                        }
+                        self.ui.noise = profile;
+                        self.sync_from_runtime();
+                    }
+                }
                 UiOp::SetTurbo { review, turbo } => self.form_op(
                     self.selected_task()
                         .and_then(|id| self.ui.project.task_review(id))

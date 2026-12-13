@@ -11,13 +11,14 @@ use acedia_core::guard::SecretBox;
 use acedia_core::model::{Approval, Task, TaskPhase};
 use acedia_core::{Database, EvidenceError, EvidenceStore, Id, InterceptRule, Workspace};
 use acedia_llm::{Pool, Profile, Transport};
+pub use acedia_net::NoiseProfile;
 use acedia_net::Socks5Config;
 use acedia_net::access::{TaskScope, TokenBook};
 use acedia_net::ca::CertificateAuthority;
 pub use acedia_net::har::{
     Har, HarError, HarExportMeta, HarExportOptions, HarImportOptions, HarImportResult,
 };
-use acedia_net::noise::{NoiseGovernor, NoiseProfile};
+use acedia_net::noise::NoiseGovernor;
 pub use acedia_net::rewrite::{
     Action as RewriteAction, ActionType as RewriteActionType, Matchers as RewriteMatchers,
     Phase as RewritePhase, Rule as RewriteRule, TraceLine,
@@ -335,6 +336,17 @@ impl AppRuntime {
             NoiseGovernor::new(NoiseProfile::Off),
             access.clone(),
         )?);
+        // the noise profile paces the requests of commands through the proxy
+        // and the requests of acedia's own http client. each of them paces
+        // its own requests, so none is paced twice.
+        let noise = database
+            .get_json("settings", "noise")?
+            .and_then(|document| document.as_str().map(str::to_owned))
+            .and_then(|name| NoiseProfile::named(&name));
+        if let Some(profile) = noise {
+            proxy.set_noise(profile);
+            http.set_noise(profile);
+        }
         let socks = Arc::new(Socks5Server::new(
             traffic.clone(),
             NoiseGovernor::new(NoiseProfile::Off),
@@ -1033,6 +1045,30 @@ impl AppRuntime {
     /// went well, since the application started.
     pub fn attributions(&self) -> std::collections::BTreeMap<&'static str, u64> {
         self.runtime().attributions()
+    }
+
+    /// the noise profile requests are paced by.
+    pub fn noise(&self) -> NoiseProfile {
+        self.proxy.noise()
+    }
+
+    /// sets the noise profile. it paces the requests of commands through the
+    /// recording proxy and the requests of acedia's own http client. with the
+    // profile off no request waits. the choice is stored with an audit row
+    // and applies after a restart.
+    pub fn set_noise(&self, profile: NoiseProfile) -> Result<(), RuntimeError> {
+        self.database
+            .put_json("settings", "noise", &serde_json::json!(profile.label()))?;
+        self.proxy.set_noise(profile);
+        if let Some(http) = self.runtime().http.as_ref() {
+            http.set_noise(profile);
+        }
+        self.database.audit(
+            "operator",
+            "noise_set",
+            &serde_json::json!({"profile": profile.label()}),
+        )?;
+        Ok(())
     }
 
     /// the profile that answers as the judge, when the operator named one.

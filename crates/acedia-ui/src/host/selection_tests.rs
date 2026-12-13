@@ -1632,6 +1632,28 @@ fn the_task_form_names_why_a_target_rule_was_refused_and_keeps_the_form_of_a_rul
 }
 
 #[test]
+fn the_approvals_panel_sets_how_fast_requests_are_sent() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.click("ws-4");
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("noise"), "{shown}");
+    assert!(f.shell.find("noise-quiet").is_some());
+    assert_eq!(f.app.noise(), acedia_runtime::NoiseProfile::Off);
+    // the operator chooses a profile. it applies at once and is kept.
+    f.click("noise-quiet");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.app.noise(), acedia_runtime::NoiseProfile::Quiet);
+    // turning it off is as simple.
+    f.click("noise-off");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.app.noise(), acedia_runtime::NoiseProfile::Off);
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

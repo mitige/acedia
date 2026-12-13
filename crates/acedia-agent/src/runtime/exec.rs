@@ -823,7 +823,9 @@ async fn gated_bash(
     // reach only that proxy is not available yet.
     let proxy = match (&targets.is_empty(), &runtime.proxy_link) {
         (false, Some(link)) => {
-            let url = link.url_for(ctx.task_id).ok_or_else(|| {
+            // a command reaches the network through the recording proxy of its
+            // task, with the mark that has the proxy pace each of its requests.
+            let url = link.paced_url_for(ctx.task_id).ok_or_else(|| {
                 ToolError::Capability(
                     "capture is not running; start it before a network command".into(),
                 )

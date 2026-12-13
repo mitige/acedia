@@ -342,6 +342,8 @@ pub enum UiOp {
         review: TaskReview,
         turbo: bool,
     },
+    /// sets how fast requests to one host are sent.
+    SetNoise(acedia_net::NoiseProfile),
     /// turns the target gate of a task on or off.
     SetTargetGate {
         review: TaskReview,
@@ -481,6 +483,8 @@ pub struct AppState {
     /// count is read from the stored tasks. when they cannot be read, the
     /// reason is kept and no count is shown.
     pub posture: Result<acedia_core::TargetGatePosture, String>,
+    /// how fast requests to one host are sent, as the runtime holds it.
+    pub noise: acedia_net::NoiseProfile,
     pub task_error: Option<String>,
     /// why the last action on a direction was refused, shown where it was
     /// clicked.
@@ -709,6 +713,7 @@ impl AppState {
             selected_task,
             workspace_error: None,
             posture: Ok(acedia_core::TargetGatePosture::default()),
+            noise: acedia_net::NoiseProfile::Off,
             task_error: None,
             direction_notice: None,
             chat_error: None,

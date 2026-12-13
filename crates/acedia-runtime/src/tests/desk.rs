@@ -2106,3 +2106,37 @@ async fn a_scope_rule_is_stored_in_one_form_or_refused_with_its_reason() {
     // and the six that were accepted.
     assert_eq!(app.workspace.read().tasks[&task].scope.len(), 8);
 }
+
+#[tokio::test]
+async fn the_noise_profile_is_set_by_the_operator_and_kept_with_the_home() {
+    use acedia_net::NoiseProfile;
+    let home = home();
+    let app = seeded(&home);
+    // no request waits until an operator chooses a profile.
+    assert_eq!(app.noise(), NoiseProfile::Off);
+    app.set_noise(NoiseProfile::Quiet).unwrap();
+    assert_eq!(app.noise(), NoiseProfile::Quiet);
+    // the same profile paces the requests of acedia's own http client, so that
+    // each of the two paces its own requests and none is paced twice.
+    assert_eq!(
+        app.runtime().http.as_ref().map(|http| http.noise()),
+        Some(NoiseProfile::Quiet)
+    );
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert_eq!(
+        events.iter().filter(|event| *event == "noise_set").count(),
+        1
+    );
+    // the profile is kept with the home and read again by a new process.
+    drop(app);
+    let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    assert_eq!(app.noise(), NoiseProfile::Quiet);
+    app.set_noise(NoiseProfile::Off).unwrap();
+    assert_eq!(app.noise(), NoiseProfile::Off);
+}

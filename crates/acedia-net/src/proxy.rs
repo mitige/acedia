@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::access::{Denial, ProxyAccess, TaskScope, parse_proxy_credentials};
+use crate::NoiseProfile;
+use crate::access::{Denial, ProxyAccess, TaskScope, is_pace_marked, parse_proxy_credentials};
 use crate::ca::CertificateAuthority;
 use crate::egress::{EgressError, authorize_initial_target};
 use crate::http_client::SystemResolver;
@@ -104,6 +105,20 @@ impl RecordingProxy {
 
     /// replaces the rewrite rules of the proxy. an enabled rule that fails
     /// validation is left out and reported; the others apply at once.
+    /// the longest wait of one paced request. past it the request is sent
+    /// as it is: pacing never stops a command for good.
+    pub const PACE_WAIT_MAX: Duration = Duration::from_secs(30);
+
+    /// changes the noise profile the proxy paces marked requests by.
+    pub fn set_noise(&self, profile: NoiseProfile) {
+        self.governor.set_profile(profile);
+    }
+
+    /// the noise profile the proxy paces marked requests by.
+    pub fn noise(&self) -> NoiseProfile {
+        self.governor.profile()
+    }
+
     pub fn set_rewrite_rules(&self, rules: &[RewriteRule]) -> BTreeMap<u64, String> {
         let set = Arc::new(RewriteRuleSet::compile(rules, Some(rewrite_trace_key())));
         let errors = set.load_errors().clone();
@@ -260,6 +275,9 @@ impl RecordingProxy {
             }
             let credentials = header_value(&head, "proxy-authorization")
                 .and_then(|value| parse_proxy_credentials(&value));
+            // a command marked its address: every request in its tunnel is
+            // paced before it goes upstream.
+            let paced = is_pace_marked(credentials.as_deref());
             let (task_id, scope) = match self.admit(credentials.as_deref(), &base) {
                 Ok(admitted) => admitted,
                 Err(denial) => {
@@ -299,7 +317,7 @@ impl RecordingProxy {
             };
             if is_websocket_handshake(&inner) {
                 return self
-                    .websocket(&mut stream, &inner, Some(task_id), "https")
+                    .websocket(&mut stream, &inner, Some(task_id), "https", paced)
                     .await;
             }
             let stream = PrefixedStream {
@@ -307,11 +325,13 @@ impl RecordingProxy {
                 cursor: 0,
                 inner: stream,
             };
-            self.serve_http(stream, "https", Some(task_id)).await
+            self.serve_http_marked(stream, "https", Some(task_id), paced)
+                .await
         } else if is_websocket_handshake(&head) {
             let mut stream = BufReader::new(stream);
             // the head is consumed; any buffered frame bytes stay in the reader.
-            self.websocket(&mut stream, &head, None, "http").await
+            self.websocket(&mut stream, &head, None, "http", false)
+                .await
         } else {
             let stream = PrefixedStream {
                 prefix: head.into(),
@@ -325,12 +345,30 @@ impl RecordingProxy {
     /// a websocket handshake is answered on the raw connection: the head goes
     /// to the target with its upgrade headers, the target's answer returns to
     /// the client, and both directions are then relayed and recorded.
+    /// paces a request of a marked connection before it goes upstream. the
+    /// wait is bounded, so that pacing never stops a command for good: past
+    /// the bound the request is sent as it is. a request of a connection
+    /// without the mark is not paced here. acedia's own http client paces
+    /// its requests itself, so no request is paced twice.
+    async fn pace(&self, host: &str, paced: bool) {
+        if !paced {
+            return;
+        }
+        if tokio::time::timeout(Self::PACE_WAIT_MAX, self.governor.wait(host))
+            .await
+            .is_err()
+        {
+            eprintln!("acedia proxy: pacing stopped waiting and sends the request as it is");
+        }
+    }
+
     async fn websocket<S>(
         &self,
         client: &mut BufReader<S>,
         head: &[u8],
         authenticated_task: Option<Id>,
         scheme: &str,
+        paced: bool,
     ) -> Result<(), ProxyError>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -398,7 +436,7 @@ impl RecordingProxy {
                 return Ok(());
             }
         };
-        let _permit = self.governor.acquire(&host).await;
+        self.pace(&host, paced).await;
         let resolver = ScopedResolver::new(
             Arc::new(SystemResolver),
             scope.rules.clone(),
@@ -534,10 +572,31 @@ impl RecordingProxy {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        self.serve_http_marked(stream, scheme, task_id, false).await
+    }
+
+    /// serves the requests of one client connection. `paced` tells whether a
+    /// tunnel was opened by a command that marked its address.
+    pub async fn serve_http_marked<S>(
+        &self,
+        stream: S,
+        scheme: &'static str,
+        task_id: Option<Id>,
+        paced: bool,
+    ) -> Result<(), ProxyError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let proxy = self.clone();
         let service = service_fn(move |request| {
             let proxy = proxy.clone();
-            async move { Ok::<_, Infallible>(proxy.handle_http(request, scheme, task_id).await) }
+            async move {
+                Ok::<_, Infallible>(
+                    proxy
+                        .handle_http_paced(request, scheme, task_id, paced)
+                        .await,
+                )
+            }
         });
         hyper::server::conn::http1::Builder::new()
             .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
@@ -552,8 +611,21 @@ impl RecordingProxy {
         scheme: &str,
         authenticated_task: Option<Id>,
     ) -> Response<ProxyBody> {
+        self.handle_http_paced(request, scheme, authenticated_task, false)
+            .await
+    }
+
+    /// handles one request. `paced` tells whether the connection it came on
+    /// was marked for pacing, by the command that opened its tunnel.
+    pub async fn handle_http_paced(
+        &self,
+        request: Request<Incoming>,
+        scheme: &str,
+        authenticated_task: Option<Id>,
+        paced: bool,
+    ) -> Response<ProxyBody> {
         match self
-            .handle_http_inner(request, scheme, authenticated_task)
+            .handle_http_inner(request, scheme, authenticated_task, paced)
             .await
         {
             Ok(response) => response,
@@ -566,6 +638,7 @@ impl RecordingProxy {
         request: Request<Incoming>,
         scheme: &str,
         authenticated_task: Option<Id>,
+        tunnel_paced: bool,
     ) -> Result<Response<ProxyBody>, Response<Full<Bytes>>> {
         let started = Instant::now();
         let mut exchange = Exchange {
@@ -597,6 +670,9 @@ impl RecordingProxy {
             .get("proxy-authorization")
             .and_then(|value| value.to_str().ok())
             .and_then(parse_proxy_credentials);
+        // a plain request carries the mark of its own, in the credentials
+        // the command sends with each request.
+        let paced = tunnel_paced || is_pace_marked(credentials.as_deref());
         let admitted = match authenticated_task {
             // a tunnel was admitted at connect time; its task still needs a scope.
             Some(task_id) => self
@@ -678,7 +754,7 @@ impl RecordingProxy {
                 "target host is missing",
             ));
         };
-        let _permit = self.governor.acquire(host).await;
+        self.pace(host, paced).await;
         // the request phase runs before the target sees the request. the
         // exchange keeps what the client sent; the trace keeps the changes.
         let rules = Arc::clone(&self.rewrites.read());

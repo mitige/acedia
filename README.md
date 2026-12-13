@@ -21,7 +21,7 @@ acedia began as a rust implementation of the ideas in [artex](<https://github.co
 
 choose acedia if you work on one machine and would rather not run a database server or a web panel to review a task. it also fits when someone sends you a findings archive and you want to check it before trusting it, or when you want a model pool that does not depend on another tool. choose artex if several people need the same web interface, if you need its authenticated api, or if you want to watch a session as it runs. acedia has none of these.
 
-**acedia is not a finished replacement.** its [inventory](<docs/feature-inventory.md>) tracks 142 areas of the reference application. when this release was verified, 15 were implemented, 90 were partly done and 37 were planned. the [list of unfinished behaviour](<docs/feature-inventory.md#unfinished-behavior>) is kept with the project.
+**acedia is not a finished replacement.** its [inventory](<docs/feature-inventory.md>) tracks 142 areas of the reference application. when this release was verified, 16 were implemented, 89 were partly done and 37 were planned. the [list of unfinished behaviour](<docs/feature-inventory.md#unfinished-behavior>) is kept with the project.
 
 ## install
 

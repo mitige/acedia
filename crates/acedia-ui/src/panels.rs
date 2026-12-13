@@ -2021,6 +2021,63 @@ fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                 |s| s.pending_ops.push(UiOp::RefreshApprovals),
             )),
     );
+    // how fast requests to one host are sent. it paces the requests of
+    // commands through the recording proxy and the requests of acedia's own
+    // http client. it sits with the other controls of the proxy.
+    content = content.child(
+        row()
+            .gap(5.0)
+            .flex_wrap()
+            .child(key_value("noise", "", theme))
+            .child(action::<S>(
+                chip(
+                    "noise-off",
+                    "off",
+                    state.noise == acedia_net::NoiseProfile::Off,
+                    theme,
+                ),
+                |s| {
+                    s.pending_ops
+                        .push(UiOp::SetNoise(acedia_net::NoiseProfile::Off))
+                },
+            ))
+            .child(action::<S>(
+                chip(
+                    "noise-quiet",
+                    "quiet",
+                    state.noise == acedia_net::NoiseProfile::Quiet,
+                    theme,
+                ),
+                |s| {
+                    s.pending_ops
+                        .push(UiOp::SetNoise(acedia_net::NoiseProfile::Quiet))
+                },
+            ))
+            .child(action::<S>(
+                chip(
+                    "noise-balanced",
+                    "balanced",
+                    state.noise == acedia_net::NoiseProfile::Balanced,
+                    theme,
+                ),
+                |s| {
+                    s.pending_ops
+                        .push(UiOp::SetNoise(acedia_net::NoiseProfile::Balanced))
+                },
+            ))
+            .child(action::<S>(
+                chip(
+                    "noise-aggressive",
+                    "aggressive",
+                    state.noise == acedia_net::NoiseProfile::Aggressive,
+                    theme,
+                ),
+                |s| {
+                    s.pending_ops
+                        .push(UiOp::SetNoise(acedia_net::NoiseProfile::Aggressive))
+                },
+            )),
+    );
     if let Some(error) = &state.approval_error {
         content = content.child(body_text(error, theme));
     }

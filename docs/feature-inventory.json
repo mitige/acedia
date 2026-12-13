@@ -1235,10 +1235,20 @@
       "behavior": "Paces Bash through marked recording-proxy connections without double-governing native HTTP.",
       "invariants": "Proxy userinfo `artex-pace` identifies marked Bash calls; no pacing on off; wait applies token+jitter but no slot/cache/retry. Best effort only when command uses proxy.",
       "integrations": "Worker `proxyEnv`, `intercept` hook `AfterDial`.",
-      "acedia": "crates/acedia-net/src/traffic.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "request pacing is off in this build. no command is paced through the recording proxy"
+      "acedia": "crates/acedia-net/src/noise.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_net::access::tests::the_mark_of_pacing_rides_on_the_name_of_the_task_and_never_on_its_token",
+        "acedia_net::noise::pacing_tests::a_wait_takes_a_token_of_the_host_and_then_waits_for_the_bucket",
+        "acedia_net::noise::pacing_tests::a_profile_is_named_as_an_operator_writes_it",
+        "a_marked_command_is_paced_by_the_proxy_and_an_unmarked_client_is_not",
+        "acedia_agent::runtime::tests::the_proxy_address_of_a_command_carries_the_mark_of_pacing",
+        "acedia_runtime::tests::desk::the_noise_profile_is_set_by_the_operator_and_kept_with_the_home",
+        "cli_sets_the_noise_profile",
+        "acedia_ui::host::selection_tests::the_approvals_panel_sets_how_fast_requests_are_sent"
+      ],
+      "remaining": null,
+      "note": "acedia's proxy authenticates a task by the credentials in the address of the proxy, so the mark of pacing is a fixed suffix on the name of the task there and the token is never touched. the proxy paces each request of a marked connection, a plain request by the mark of its own credentials and a tunnel by the mark of the command that opened it. a connection without the mark is not paced by the proxy: acedia's own http client paces its requests itself. the profile is one setting for both, off by default, named off, quiet, balanced or aggressive. the wait is bounded at thirty seconds"
     },
     {
       "id": "U075",

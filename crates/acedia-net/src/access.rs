@@ -84,12 +84,40 @@ pub fn parse_proxy_credentials(value: &str) -> Option<String> {
     (text.len() <= 256).then_some(text)
 }
 
+/// the suffix that marks the proxy address of a command. the proxy paces
+/// each request of a marked connection before it goes upstream. a connection
+/// of acedia's own http client carries no mark: that client paces its
+/// requests itself, so no request is paced twice. this is a best effort and
+/// no boundary: a command that ignores the proxy, or drops the mark, is not
+/// paced.
+pub const PACE_MARK: &str = "+paced";
+
+/// splits `task_id:token` credentials and tells whether the address was
+/// marked for pacing. the mark is a fixed suffix on the name of the task; the
+/// token is never touched.
+pub fn split_credentials_marked(credentials: &str) -> Option<(Id, String, bool)> {
+    let (task, token) = credentials.trim().split_once(':')?;
+    let task = task.trim();
+    let paced = task.ends_with(PACE_MARK);
+    let task = task
+        .strip_suffix(PACE_MARK)
+        .unwrap_or(task)
+        .parse::<Id>()
+        .ok()?;
+    let token = token.trim().to_owned();
+    (!token.is_empty() && token.len() <= 128).then_some((task, token, paced))
+}
+
+/// whether credentials carry the mark of pacing.
+pub fn is_pace_marked(credentials: Option<&str>) -> bool {
+    credentials
+        .and_then(split_credentials_marked)
+        .is_some_and(|(_, _, paced)| paced)
+}
+
 /// splits `task_id:token` credentials.
 pub fn split_credentials(credentials: &str) -> Option<(Id, String)> {
-    let (task, token) = credentials.trim().split_once(':')?;
-    let task = task.trim().parse::<Id>().ok()?;
-    let token = token.trim().to_owned();
-    (!token.is_empty() && token.len() <= 128).then_some((task, token))
+    split_credentials_marked(credentials).map(|(task, token, _)| (task, token))
 }
 
 /// compares two byte strings without leaking where they differ.
@@ -174,6 +202,18 @@ impl TokenBook {
         let token = self.tokens.read().get(&task_id).cloned()?;
         Some(format!(
             "http://{task_id}:{token}@{}:{}",
+            listener.ip(),
+            listener.port()
+        ))
+    }
+
+    /// the proxy url a command of this task uses. it carries the mark of
+    /// pacing, so the proxy paces each request the command sends.
+    pub fn paced_proxy_url(&self, task_id: Id, listener: SocketAddr) -> Option<String> {
+        let token = self.tokens.read().get(&task_id).cloned()?;
+        Some(format!(
+            "http://{task_id}{}:{token}@{}:{}",
+            PACE_MARK,
             listener.ip(),
             listener.port()
         ))
@@ -272,5 +312,45 @@ mod tests {
         assert!(!book.register(task, "with space"));
         assert!(book.register(task, "abc123"));
         let _ = ScopeDecision::Allow;
+    }
+
+    #[test]
+    fn the_mark_of_pacing_rides_on_the_name_of_the_task_and_never_on_its_token() {
+        let task = Id::new_v4();
+        let (marked, token, paced) =
+            split_credentials_marked(&format!("{task}{PACE_MARK}:secret-token")).unwrap();
+        assert_eq!(
+            (marked, token.as_str(), paced),
+            (task, "secret-token", true)
+        );
+        let (plain, token, paced) =
+            split_credentials_marked(&format!("{task}:secret-token")).unwrap();
+        assert_eq!(
+            (plain, token.as_str(), paced),
+            (task, "secret-token", false)
+        );
+        // an unknown task with the mark is still no task, and a token is still required.
+        assert!(split_credentials_marked("not-a-task+paced:token").is_none());
+        assert!(split_credentials_marked(&format!("{task}{PACE_MARK}:")).is_none());
+        // the credentials of a marked address still name the task for admission.
+        assert_eq!(
+            split_credentials(&format!("{task}{PACE_MARK}:secret-token")),
+            Some((task, "secret-token".to_owned()))
+        );
+        assert!(is_pace_marked(Some(&format!(
+            "{task}{PACE_MARK}:secret-token"
+        ))));
+        assert!(!is_pace_marked(Some(&format!("{task}:secret-token"))));
+        assert!(!is_pace_marked(None));
+        // the address of a command carries the mark. the address of a tool does not.
+        let book = TokenBook::new();
+        book.issue(task);
+        let listener: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let paced_url = book.paced_proxy_url(task, listener).unwrap();
+        let plain_url = book.proxy_url(task, listener).unwrap();
+        assert!(paced_url.starts_with(&format!("http://{task}{PACE_MARK}:")));
+        assert!(plain_url.starts_with(&format!("http://{task}:")));
+        assert!(paced_url.ends_with("@127.0.0.1:8080"));
+        assert_ne!(paced_url, plain_url);
     }
 }

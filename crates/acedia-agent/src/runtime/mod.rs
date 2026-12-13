@@ -344,6 +344,13 @@ impl ProxyLink {
         self.access.proxy_url(task_id, address)
     }
 
+    /// the proxy url a command of this task uses, when the listener is
+    /// running. it carries the mark of pacing.
+    pub fn paced_url_for(&self, task_id: Id) -> Option<String> {
+        let address = (*self.address.read())?;
+        self.access.paced_proxy_url(task_id, address)
+    }
+
     /// the socks5 url with task credentials, when its listener is running.
     pub fn socks_url_for(&self, task_id: Id) -> Option<String> {
         let address = (*self.socks_address.read())?;

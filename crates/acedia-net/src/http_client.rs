@@ -105,6 +105,15 @@ pub struct ScopedHttpClient {
 }
 
 impl ScopedHttpClient {
+    /// changes the noise profile this client paces its requests by.
+    pub fn set_noise(&self, profile: crate::NoiseProfile) {
+        self.governor.set_profile(profile);
+    }
+    /// the noise profile this client paces its requests by.
+    pub fn noise(&self) -> crate::NoiseProfile {
+        self.governor.profile()
+    }
+
     pub fn new(governor: NoiseGovernor) -> Result<Self, HttpClientError> {
         Self::with_resolver(governor, Arc::new(SystemResolver))
     }

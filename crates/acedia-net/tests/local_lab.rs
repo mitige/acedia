@@ -1011,6 +1011,107 @@ async fn udp_associate_is_refused_unless_it_is_enabled() {
 }
 
 #[tokio::test]
+async fn a_marked_command_is_paced_by_the_proxy_and_an_unmarked_client_is_not() {
+    let directory = tempfile::tempdir().unwrap();
+    let ca = CertificateAuthority::ephemeral().unwrap();
+    let access = Arc::new(TokenBook::new());
+    let task_id = uuid::Uuid::new_v4();
+    access.set_scope(
+        task_id,
+        acedia_net::TaskScope {
+            rules: vec![ScopeRule::allow("localhost"), ScopeRule::allow("127.0.0.1")],
+            target_gate: true,
+        },
+    );
+    access.issue(task_id);
+    let (proxy, traffic) = recording_proxy(directory.path(), ca, access.clone());
+    proxy.set_noise(NoiseProfile::Quiet);
+    assert_eq!(proxy.noise(), NoiseProfile::Quiet);
+    let handle = proxy.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let lab = LabServer::start().await;
+
+    // the address of a tool of acedia carries no mark. its requests are paced
+    // by the client that sends them, not by the proxy.
+    let plain = proxied_client_plain(&access.proxy_url(task_id, handle.address).unwrap()).await;
+    let started = std::time::Instant::now();
+    for _ in 0..6 {
+        assert_eq!(
+            plain
+                .get(lab.url("/health"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200
+        );
+    }
+    let unmarked = started.elapsed();
+    assert_eq!(traffic.list().len(), 6);
+
+    // the address of a command carries the mark. the proxy paces each of its
+    // requests: a burst of four goes through, then the bucket of the host
+    // lets one request through every half second.
+    let marked =
+        proxied_client_plain(&access.paced_proxy_url(task_id, handle.address).unwrap()).await;
+    let started = std::time::Instant::now();
+    for _ in 0..6 {
+        assert_eq!(
+            marked
+                .get(lab.url("/health"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200
+        );
+    }
+    let paced = started.elapsed();
+    assert!(paced >= std::time::Duration::from_millis(750), "{paced:?}");
+    assert!(
+        unmarked * 3 < paced,
+        "unmarked {unmarked:?}, paced {paced:?}"
+    );
+    // the mark changed neither the admission nor the recording: every
+    // request is recorded under the task of the address, and the mark never
+    // reached the target.
+    let recorded = traffic.list();
+    assert_eq!(recorded.len(), 12);
+    assert!(
+        recorded
+            .iter()
+            .all(|exchange| exchange.task_id == Some(task_id))
+    );
+    // the header that carried the credentials is kept sealed in the ordinary
+    // view, and the mark never reached the target.
+    assert!(recorded.iter().all(|exchange| {
+        exchange
+            .request_headers
+            .iter()
+            .filter(|(name, _)| name == "proxy-authorization")
+            .all(|(_, value)| value == "[sealed]")
+    }));
+
+    // with the profile off nothing waits.
+    proxy.set_noise(NoiseProfile::Off);
+    let started = std::time::Instant::now();
+    for _ in 0..6 {
+        marked.get(lab.url("/health")).send().await.unwrap();
+    }
+    assert!(started.elapsed() < paced / 2, "{:?}", started.elapsed());
+}
+
+/// a client for plain http only, which needs no certificate.
+async fn proxied_client_plain(proxy_url: &str) -> reqwest::Client {
+    reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(proxy_url).unwrap())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
 async fn rewrite_rules_change_what_flows_and_leave_a_trace() {
     let directory = tempfile::tempdir().unwrap();
     let ca = CertificateAuthority::ephemeral().unwrap();

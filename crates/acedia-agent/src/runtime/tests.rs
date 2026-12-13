@@ -3434,3 +3434,43 @@ async fn a_deny_rule_about_a_url_or_a_part_of_a_name_stops_a_command() {
         fuzzy.output
     );
 }
+
+#[tokio::test]
+async fn the_proxy_address_of_a_command_carries_the_mark_of_pacing() {
+    use acedia_net::access::{PACE_MARK, TokenBook, is_pace_marked, split_credentials_marked};
+    let fixture = Fixture::new();
+    let access = Arc::new(TokenBook::new());
+    let token = access.issue(fixture.task_id);
+    let address: std::net::SocketAddr = "127.0.0.1:3128".parse().unwrap();
+    let link = crate::runtime::ProxyLink {
+        access: access.clone(),
+        address: Arc::new(RwLock::new(Some(address))),
+        socks_address: Arc::new(RwLock::new(None)),
+    };
+    // the address a command uses carries the mark. the address a tool uses
+    // does not, since acedia's own client paces its requests itself.
+    let paced = link.paced_url_for(fixture.task_id).unwrap();
+    let plain = link.url_for(fixture.task_id).unwrap();
+    assert!(paced.contains(PACE_MARK));
+    assert!(!plain.contains(PACE_MARK));
+    let credentials = |url: &str| {
+        let parsed = url::Url::parse(url).unwrap();
+        format!(
+            "{}:{}",
+            parsed.username(),
+            parsed.password().unwrap_or_default()
+        )
+    };
+    assert!(is_pace_marked(Some(&credentials(&paced))));
+    assert!(!is_pace_marked(Some(&credentials(&plain))));
+    // the credentials of the marked address still name the task and its token,
+    // so admission works unchanged.
+    assert_eq!(
+        split_credentials_marked(&credentials(&paced)),
+        Some((fixture.task_id, token, true))
+    );
+    assert!(paced.ends_with("@127.0.0.1:3128"));
+    // without a listener there is no address to give.
+    *link.address.write() = None;
+    assert!(link.paced_url_for(fixture.task_id).is_none());
+}

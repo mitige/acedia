@@ -94,6 +94,26 @@ acedia --home /path/to/copy task posture
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
 
+### the pace of requests
+
+a noise profile sets how fast requests to one host are sent. it is `off` by default, and then no request waits.
+
+| profile | requests per second to a host | burst |
+| --- | --- | --- |
+| quiet | 2 | 4 |
+| balanced | 5 | 10 |
+| aggressive | 20 | 40 |
+
+```sh
+acedia --home /path/to/copy settings noise --profile quiet
+```
+
+the approvals panel of the desktop has a `noise` row with the four profiles.
+
+the profile paces two kinds of request, and each of them is paced once. a command that reaches the network does so through the recording proxy of its task, and the proxy address it is given carries a mark. the proxy paces each request of a marked connection before it goes upstream: it waits for a token of the host's bucket and for a small random delay of at most a quarter of a second. it takes no place among the requests in flight, caches nothing and retries nothing. the wait ends at most thirty seconds after it began, so pacing never stops a command for good. the requests of acedia's own http tool carry no mark. that client paces them itself, by the same profile.
+
+this is a best effort and no boundary. a command that ignores the proxy, or drops the mark, is not paced. after a host answers with a refusal of too many requests, the next request to it waits for the host to cool off.
+
 ### the rules of a scope
 
 a rule of a scope is one pattern. its kind is read from how it is written:

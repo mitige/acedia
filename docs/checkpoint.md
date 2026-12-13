@@ -1,8 +1,27 @@
-# checkpoint: the rules of a scope
+# checkpoint: the pace of requests
 
-the working tree is based on `1c5df39`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `356adfd`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the pace of requests
+
+**no request was ever paced, and none could be.** the proxy held a pacer from the start, but it was switched off and nothing could switch it on. an operator can now choose a noise profile, and the requests of a command are paced through the recording proxy.
+
+- **the profile.** `off`, the default, lets no request wait. `quiet` sends two requests a second to one host, `balanced` five and `aggressive` twenty, each with a burst. `acedia settings noise --profile quiet` sets it, and the approvals panel of the desktop has a `noise` row.
+- **what is paced.** a command reaches the network through the recording proxy of its task, and the proxy address it is given carries a mark. the proxy paces each request of a marked connection before it goes upstream. the requests of acedia's own http tool carry no mark, because that client paces them itself, by the same profile. so each request is paced once.
+- **the wait.** it waits for a token of the bucket of the host, for the host to cool off after it refused too many requests, and for a random delay of at most a quarter of a second. it takes no place among the requests in flight, caches nothing and retries nothing. it ends at most thirty seconds after it began, so pacing never stops a command for good.
+- **a best effort.** a command that ignores the proxy, or drops the mark, is not paced. this is not a boundary.
+
+**one difference from the reference.** that application marks a command by a fixed name in the address of the proxy. acedia's proxy knows a task by the credentials in that address, so the mark is a fixed suffix on the name of the task there. the token is never touched, and the credentials of a marked address still name the task.
+
+**what the tests settled.** a lower bound on one wait is not a sound assertion. while the first requests of a burst wait for their own jitter, the bucket refills, so the next request can wait much less than half a second. the test of the pacer now checks what is deterministic: the bucket holds one request less, a refusal of the host holds the next request back, and another host has a bucket of its own. that a command is held back is shown by a run through the proxy, where six marked requests take more than seven hundred milliseconds and six unmarked ones a third of that.
+
+**where the control went.** the tasks panel is full: one more row in it pushed a chip of the scope rules out of the window, and an existing test said so. the control sits in the approvals panel, with the other controls of the proxy.
+
+**what was observed.** [a test of the address](<../crates/acedia-net/src/access.rs>) saw the mark ride on the name of the task and leave the token alone. [two tests of the pacer](<../crates/acedia-net/src/noise.rs>) saw the bucket, the cooling-off and the names of the profiles. [a run through the proxy](<../crates/acedia-net/tests/local_lab.rs>) saw a marked client paced and an unmarked one not, every request recorded under its task, and the credentials sealed in the view. the setting, the command, the desktop and the address of a command were each covered by a test.
+
+the inventory now counts 16 implemented rows, 89 in progress and 37 planned. [u074](<feature-inventory.md>) is the sixteenth.
 
 ## the rules of a scope
 
@@ -482,7 +501,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 516 tests passed with no failures or ignores: 110 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 93 agent, 77 runtime, 88 ui, 18 cli integration and 19 verifier tests. all 510 from the previous checkpoint still passed, with six additions and two brought in line with rules that are stored in one form. one test runs the installed nuclei engine and is skipped where none is installed.
+- 524 tests passed with no failures or ignores: 110 core, 70 network, 8 local laboratory, 13 integrations, 24 standalone llm, 94 agent, 78 runtime, 89 ui, 19 cli integration and 19 verifier tests. all 516 from the previous checkpoint still passed, with eight additions. one test runs the installed nuclei engine and is skipped where none is installed.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -522,7 +541,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 584 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 617 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 592 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 625 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -546,7 +565,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the task form scene changed: its hint names two more kinds of rule, and its buttons now come before the notice. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `bb5c1429f41c9594a91fe27a9623d6f8faae6570a5f8d364b7c7eca3fe8b2a6e`. the llm and verifier hashes did not change. the installer repeated the same 516 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the approvals scene changed because the panel has a `noise` row. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `76da034d5989992b8f5ad6790fe9c811a7a7450dbd5fae2aadb4b10fe044a92f`. the llm and verifier hashes did not change. the installer repeated the same 524 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the rules of a scope
+
+the earlier verification compared the same twelve rune scenes. the task form scene had changed with its hint and the order of its buttons. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `bb5c1429f41c9594a91fe27a9623d6f8faae6570a5f8d364b7c7eca3fe8b2a6e`. the installer repeated 516 tests before copying binaries.
 
 ## previous installation: the targets a tool call declares
 

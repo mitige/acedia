@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 15 are `implemented` (u034, u047, u048, u055, u076, u078, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 90 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 16 are `implemented` (u034, u047, u048, u055, u074, u076, u078, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 89 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ of 142 source-backed rows, 15 are `implemented` (u034, u047, u048, u055, u076, u
 | U071 | `traffic/socks5.go`, `traffic/raw_tcp.go` | `crates/acedia-net/src/socks5.rs` | in_progress |
 | U072 | `traffic/socks5_udp.go`, `traffic/raw_udp.go` | `crates/acedia-net/src/udp.rs` | in_progress |
 | U073 | `traffic/transparent*.go` | `crates/acedia-net/src/transparent.rs` | planned |
-| U074 | `traffic/pace.go`, `egress/pace.go` | `crates/acedia-net/src/traffic.rs` | in_progress |
+| U074 | `traffic/pace.go`, `egress/pace.go` | `crates/acedia-net/src/noise.rs` | implemented |
 | U075 | `intercept/intercept.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U076 | `intercept/alwaysallow_denylist.go` | `crates/acedia-core/src/guard.rs` | implemented |
 | U077 | `intercept/persistence.go`, `db/intercept_persistence_seed.go` | `crates/acedia-core/src/guard.rs` | in_progress |

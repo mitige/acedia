@@ -1368,3 +1368,52 @@ fn cli_names_the_judge_and_shows_whether_one_is_named() {
     settings(&["judge"], false);
     settings(&["judge", "--profile", "judge", "--off"], false);
 }
+
+#[test]
+fn cli_sets_the_noise_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let settings = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"settings"), args].concat(), success)
+    };
+    // no request waits until an operator chooses a profile.
+    assert!(settings(&["show"], true).contains("noise\toff"));
+    assert_eq!(
+        settings(&["noise", "--profile", "quiet"], true),
+        "noise\tquiet. two requests a second to a host\n"
+    );
+    assert!(settings(&["show"], true).contains("noise\tquiet"));
+    // the profile is kept with the home.
+    {
+        let runtime = acedia_runtime::AppRuntime::open(home).unwrap();
+        assert_eq!(runtime.noise(), acedia_runtime::NoiseProfile::Quiet);
+    }
+    assert_eq!(
+        settings(&["noise", "--profile", "aggressive"], true),
+        "noise\taggressive. twenty requests a second to a host\n"
+    );
+    assert_eq!(
+        settings(&["noise", "--profile", "off"], true),
+        "noise\toff. no request waits\n"
+    );
+    // a profile that does not exist is refused.
+    settings(&["noise", "--profile", "loud"], false);
+}

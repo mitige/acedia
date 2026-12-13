@@ -242,6 +242,14 @@ enum SettingsCommand {
         #[arg(long, conflicts_with_all = ["program", "templates"])]
         clear: bool,
     },
+    #[command(
+        about = "set how fast requests to one host are sent: off, quiet, balanced or aggressive"
+    )]
+    Noise {
+        /// the profile: off, quiet, balanced or aggressive
+        #[arg(long)]
+        profile: String,
+    },
     #[command(about = "name the model profile that judges a command no rule decides, or remove it")]
     Judge {
         /// the id of a saved model profile
@@ -1143,6 +1151,7 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                 ),
                 None => println!("nuclei\tnot configured"),
             }
+            println!("noise\t{}", runtime.noise().label());
             println!(
                 "judge\t{}",
                 runtime.judge().unwrap_or_else(|| {
@@ -1167,6 +1176,24 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                 policy
                     .cooldown_secs
                     .map_or("1m, 5m, 30m".to_owned(), |secs| { format!("{secs}s") })
+            );
+        }
+        SettingsCommand::Noise { profile } => {
+            let named = acedia_runtime::NoiseProfile::named(&profile).ok_or_else(|| {
+                anyhow::anyhow!("the profile is off, quiet, balanced or aggressive")
+            })?;
+            runtime.set_noise(named)?;
+            println!(
+                "noise\t{}",
+                match named {
+                    acedia_runtime::NoiseProfile::Off => "off. no request waits".to_owned(),
+                    acedia_runtime::NoiseProfile::Quiet =>
+                        "quiet. two requests a second to a host".to_owned(),
+                    acedia_runtime::NoiseProfile::Balanced =>
+                        "balanced. five requests a second to a host".to_owned(),
+                    acedia_runtime::NoiseProfile::Aggressive =>
+                        "aggressive. twenty requests a second to a host".to_owned(),
+                }
             );
         }
         SettingsCommand::Judge { profile, off } => {
