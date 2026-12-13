@@ -295,6 +295,9 @@ pub enum UiOp {
     AlwaysAllow(ApprovalReview),
     /// closes the breaker of one profile at once.
     RecoverProfile(String),
+    /// names the profile that judges a command no rule decides, or removes
+    /// it.
+    SetJudge(Option<String>),
     /// re-sends a recorded exchange of the selected task as it was recorded.
     ReplayTraffic(Uuid),
     RefreshTraffic(TaskTarget),
@@ -506,6 +509,11 @@ pub struct AppState {
     /// turning the target gate off can widen a task, so it waits for a
     /// second click.
     pub gate_confirm: bool,
+    /// naming a judge lets commands run without an operator, so it waits
+    /// for a second click.
+    pub judge_confirm: Option<String>,
+    /// the profile named as the judge, as the runtime holds it.
+    pub judge: Option<String>,
     /// turning turbo mode on lets a task act without an operator, so it
     /// waits for a second click.
     pub turbo_confirm: bool,
@@ -713,6 +721,8 @@ impl AppState {
             goal_form: Default::default(),
             scope_confirm: None,
             gate_confirm: false,
+            judge_confirm: None,
+            judge: None,
             turbo_confirm: false,
             nuclei_form: Default::default(),
             engine_on: false,

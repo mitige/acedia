@@ -418,7 +418,14 @@ pub struct ToolRuntime {
     pub leases: Arc<Mutex<BTreeMap<LeaseKey, Lease>>>,
     pub limits: ToolLimits,
     pub proxy_link: Option<ProxyLink>,
+    /// the profile that answers as the judge for a command that no rule
+    /// decides. `None` when the operator configured none: such a command
+    /// then waits for an operator.
+    pub judge: Arc<RwLock<Option<String>>>,
 }
+
+/// the chain of the pool that holds the profile of the judge.
+pub const JUDGE_CHAIN: &str = "judge";
 
 /// releases a mutation lease that this call acquired.
 pub struct LeaseGuard {
@@ -455,6 +462,7 @@ impl ToolRuntime {
             leases: Arc::new(Mutex::new(BTreeMap::new())),
             limits: ToolLimits::default(),
             proxy_link: None,
+            judge: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -514,6 +522,26 @@ impl ToolRuntime {
         self.run_root = Some(run_root);
         self.spill_root = Some(spill_root);
         self
+    }
+
+    /// names the profile that answers as the judge, or removes it.
+    pub fn with_judge(mut self, profile: Option<String>) -> Self {
+        self.judge = Arc::new(RwLock::new(profile));
+        self
+    }
+
+    /// names the profile that answers as the judge, or removes it.
+    pub fn set_judge(&self, profile: Option<String>) {
+        if let Some(profile) = &profile {
+            self.pool
+                .set_chain(JUDGE_CHAIN, vec![profile.clone()], false);
+        }
+        *self.judge.write() = profile;
+    }
+
+    /// whether a judge answers, and which profile.
+    pub fn judge(&self) -> Option<String> {
+        self.judge.read().clone()
     }
 
     pub fn with_rules(mut self, rules: Vec<InterceptRule>) -> Self {

@@ -2643,3 +2643,336 @@ async fn turbo_mode_accepts_a_command_and_a_gated_target_but_leaves_marked_reque
     assert!(!again.ok);
     assert!(again.output.contains("is pending"), "{}", again.output);
 }
+
+/// the reply of a judge: every question answered no, except the ones named.
+fn judge_reply(set: &[(&str, &str)]) -> String {
+    let mut text = String::from("{");
+    for (index, (id, _)) in acedia_core::judge::QUESTIONS.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        let answer = set
+            .iter()
+            .find(|(question, _)| question == id)
+            .map_or("no", |(_, answer)| *answer);
+        text.push_str(&format!(
+            "\"{id}\":{{\"answer\":\"{answer}\",\"evidence\":\"the command as written\"}}"
+        ));
+    }
+    text.push('}');
+    text
+}
+
+fn judge_usage() -> acedia_llm::Usage {
+    acedia_llm::Usage {
+        input_tokens: 900,
+        output_tokens: 200,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        turns: 1,
+    }
+}
+
+/// a fixture whose pool answers from `transport`, whose judge is the profile
+/// `judge` of that mock, and whose commands may run locally.
+fn judged_fixture(transport: Arc<MockTransport>, rules: Vec<InterceptRule>) -> Fixture {
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    let mut fixture = Fixture::new();
+    let workspace = Arc::clone(&fixture.workspace);
+    fixture.runtime = ToolRuntime::isolated(workspace, Pool::new(transport))
+        .with_execution(ExecutionBackend::LocalDevelopmentOnly)
+        .with_rules(rules)
+        .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf())
+        .with_limits(ToolLimits {
+            approval_wait: std::time::Duration::ZERO,
+            ..ToolLimits::default()
+        });
+    let mut profile = acedia_llm::Profile::lore();
+    profile.id = "judge".into();
+    profile.name = "judge".into();
+    fixture.runtime.pool.upsert(profile);
+    fixture.runtime.set_judge(Some("judge".into()));
+    fixture
+}
+
+async fn run(fixture: &Fixture, command: &str) -> super::ToolResult {
+    let worker = fixture.worker();
+    fixture
+        .call(&worker, "bash", json!({"command": command}))
+        .await
+}
+
+#[tokio::test]
+async fn a_judge_decides_a_command_that_no_rule_decides_and_its_record_names_it() {
+    let transport = Arc::new(MockTransport::default());
+    let fixture = judged_fixture(transport.clone(), vec![]);
+    // a read-only command is allowed, and the request says who decided and
+    // what the model answered.
+    transport.succeed(
+        "judge",
+        &judge_reply(&[("read_only", "yes")]),
+        judge_usage(),
+    );
+    let ran = run(&fixture, "cat /etc/hostname").await;
+    assert!(
+        ran.ok && !ran.held,
+        "{} {:?}",
+        ran.output,
+        fixture
+            .workspace
+            .read()
+            .approvals
+            .values()
+            .next()
+            .map(|a| a.judge.clone())
+    );
+    {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "cat /etc/hostname")
+            .expect("the request is recorded");
+        assert_eq!(request.review_actor(), "judge");
+        assert_eq!(request.decision, acedia_core::ApprovalDecision::Allowed);
+        let verdict = request.judge.as_ref().expect("the judge answered");
+        assert_eq!(verdict.action, acedia_core::judge::JudgeAction::Allow);
+        assert_eq!(verdict.answers.as_ref().map(Vec::len), Some(8));
+        assert_eq!(verdict.model.as_deref(), Some("mock model"));
+        assert!(verdict.reason.starts_with("allow read_only=yes"));
+        assert!(
+            ws.activities
+                .iter()
+                .any(|activity| activity.actor == "judge" && activity.event == "judge_allowed")
+        );
+    }
+    // the judge saw one call and nothing else: the fixed questions and the
+    // arguments.
+    let seen = transport.requests("judge");
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0].messages[0]
+            .content
+            .contains("You do not decide whether the call runs")
+    );
+    assert!(
+        seen[0].messages[1]
+            .content
+            .contains("\"tool_name\":\"bash\"")
+    );
+    assert!(seen[0].messages[1].content.contains("cat /etc/hostname"));
+    assert_eq!(seen[0].messages.len(), 2);
+    // a destructive answer denies the command, and the reason names the answer.
+    // a program that can run arbitrary code or cause unbounded damage, such
+    // as rm or a service manager, is for an operator by rule and never
+    // reaches the judge. an ordinary client with a destructive request does
+    // reach it, and the judge denies the request.
+    transport.succeed(
+        "judge",
+        &judge_reply(&[("data_loss", "yes")]),
+        judge_usage(),
+    );
+    let denied = run(&fixture, "curl -s -X DELETE http://127.0.0.1:9/users/1").await;
+    assert!(
+        !denied.ok,
+        "{} {:?}",
+        denied.output,
+        fixture
+            .workspace
+            .read()
+            .approvals
+            .values()
+            .map(|a| (a.detail.clone(), a.judge.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        denied
+            .output
+            .contains("the judge denied this command: deny data_loss=yes"),
+        "{}",
+        denied.output
+    );
+    {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail.starts_with("curl -s -X DELETE"))
+            .unwrap();
+        assert_eq!(request.decision, acedia_core::ApprovalDecision::Denied);
+        assert_eq!(request.review_actor(), "judge");
+        assert!(
+            ws.activities
+                .iter()
+                .any(|activity| activity.event == "judge_denied")
+        );
+    }
+    // an answer the judge cannot give asks an operator. the request is
+    // pending, and its record says why the judge did not decide.
+    transport.succeed(
+        "judge",
+        &judge_reply(&[("availability", "unknown")]),
+        judge_usage(),
+    );
+    let asked = run(&fixture, "curl -s -X POST http://127.0.0.1:9/users").await;
+    assert!(
+        !asked.ok && asked.output.contains("is pending"),
+        "{}",
+        asked.output
+    );
+    let request = {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail.starts_with("curl -s -X POST"))
+            .unwrap()
+            .clone();
+        assert!(request.is_pending());
+        assert!(!request.human_only);
+        let verdict = request.judge.as_ref().unwrap();
+        assert_eq!(verdict.action, acedia_core::judge::JudgeAction::Ask);
+        assert!(verdict.reason.starts_with("ask availability=unknown"));
+        assert!(
+            ws.activities
+                .iter()
+                .any(|activity| activity.event == "judge_asks")
+        );
+        request.id
+    };
+    // an operator decides it as before.
+    assert!(
+        fixture
+            .workspace
+            .write()
+            .approvals
+            .get_mut(&request)
+            .unwrap()
+            .decide(false, "operator")
+    );
+    // a model that fails asks. nothing is allowed on a failure.
+    transport.fail("judge", acedia_llm::LlmError::Transport("offline".into()));
+    let failed = run(&fixture, "printf failed").await;
+    assert!(!failed.ok && failed.output.contains("is pending"));
+    {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "printf failed")
+            .unwrap();
+        assert!(request.is_pending());
+        assert!(
+            request
+                .judge
+                .as_ref()
+                .unwrap()
+                .reason
+                .starts_with("ask judge_failed: "),
+            "{:?}",
+            request.judge
+        );
+    }
+    // prose is not an answer.
+    transport.succeed("judge", "this is surely safe", judge_usage());
+    let prose = run(&fixture, "printf prose").await;
+    assert!(!prose.ok && prose.output.contains("is pending"));
+    {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "printf prose")
+            .unwrap();
+        assert!(
+            request
+                .judge
+                .as_ref()
+                .unwrap()
+                .reason
+                .starts_with("ask invalid_output: "),
+            "{:?}",
+            request.judge
+        );
+        assert_eq!(
+            request.judge.as_ref().unwrap().model.as_deref(),
+            Some("mock model")
+        );
+    }
+    // without a judge a command waits for an operator, and nothing pretends
+    // a judge looked at it.
+    fixture.runtime.set_judge(None);
+    let plain = run(&fixture, "printf plain").await;
+    assert!(!plain.ok && plain.output.contains("is pending"));
+    {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "printf plain")
+            .unwrap();
+        assert!(request.judge.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_rule_that_matches_decides_before_any_judge_is_asked() {
+    let transport = Arc::new(MockTransport::default());
+    // a rule asks about one program.
+    let ask = InterceptRule::argv(RuleEffect::Ask, &["printf"]);
+    let fixture = judged_fixture(transport.clone(), vec![ask]);
+    let asked = run(&fixture, "printf hello").await;
+    assert!(!asked.ok && asked.output.contains("is pending"));
+    // the rule decided: the judge was not called.
+    assert!(transport.requests("judge").is_empty());
+    // a rule denies another program, and the task is in turbo mode. such a
+    // command is marked for an operator, and the judge is not called either.
+    fixture
+        .runtime
+        .rules
+        .write()
+        .push(InterceptRule::argv(RuleEffect::Deny, &["whoami"]));
+    fixture
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&fixture.task_id)
+        .unwrap()
+        .turbo = true;
+    let marked = run(&fixture, "whoami").await;
+    assert!(!marked.ok && marked.output.contains("is pending"));
+    assert!(transport.requests("judge").is_empty());
+    {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "whoami")
+            .unwrap();
+        assert!(request.human_only && request.judge.is_none());
+    }
+    // arguments over the bound of the tools are refused before any handler
+    // runs. no judge sees them, and no request is opened.
+    fixture
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&fixture.task_id)
+        .unwrap()
+        .turbo = false;
+    let before = fixture.workspace.read().approvals.len();
+    let long = format!("echo {}", "x".repeat(300_000));
+    let worker = fixture.worker();
+    let oversized = fixture
+        .call(&worker, "bash", json!({"command": long}))
+        .await;
+    assert!(!oversized.ok, "{}", oversized.output);
+    assert!(
+        oversized.output.contains("exceed 65536 bytes"),
+        "{}",
+        oversized.output
+    );
+    assert!(transport.requests("judge").is_empty());
+    assert_eq!(fixture.workspace.read().approvals.len(), before);
+}

@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 11 are `implemented` (u034, u047, u055, u076, u083, u085, u099, u102, u123, u126 and u130), 94 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 12 are `implemented` (u034, u047, u055, u076, u082, u083, u085, u099, u102, u123, u126 and u130), 93 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -87,7 +87,7 @@ of 142 source-backed rows, 11 are `implemented` (u034, u047, u055, u076, u083, u
 | U079 | `intercept/target_gate.go`, `intercept/target_request.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U080 | `intercept/target_dial.go`, `intercept/target_redirect.go` | `crates/acedia-net/src/resolver.rs` | in_progress |
 | U081 | `guard/guard.go`, `intercept/closed_judge.go` | `crates/acedia-agent/src/runtime/exec.rs` | in_progress |
-| U082 | `intercept/closed_judge.go`, `intercept/prompt.go`, `intercept/review_context.go` | `crates/acedia-core/src/guard.rs` | in_progress |
+| U082 | `intercept/closed_judge.go`, `intercept/prompt.go`, `intercept/review_context.go` | `crates/acedia-core/src/judge.rs` | implemented |
 | U083 | `intercept/risk.go` | `crates/acedia-core/src/risk.rs` | implemented |
 | U084 | `intercept/stateful_guard.go` | `crates/acedia-agent/src/runtime/exec.rs` | in_progress |
 | U085 | `db/turbo.go`, `server/task_control.go` | `crates/acedia-core/src/model.rs` | implemented |

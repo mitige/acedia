@@ -242,6 +242,14 @@ enum SettingsCommand {
         #[arg(long, conflicts_with_all = ["program", "templates"])]
         clear: bool,
     },
+    #[command(about = "name the model profile that judges a command no rule decides, or remove it")]
+    Judge {
+        /// the id of a saved model profile
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        off: bool,
+    },
     #[command(about = "turn the measurement of model calls on or off")]
     Telemetry {
         #[arg(long)]
@@ -1136,6 +1144,12 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                 None => println!("nuclei\tnot configured"),
             }
             println!(
+                "judge\t{}",
+                runtime.judge().unwrap_or_else(|| {
+                    "none. a command no rule decides waits for an operator".to_owned()
+                })
+            );
+            println!(
                 "telemetry\t{}",
                 if runtime.context_telemetry() {
                     "on"
@@ -1154,6 +1168,15 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                     .cooldown_secs
                     .map_or("1m, 5m, 30m".to_owned(), |secs| { format!("{secs}s") })
             );
+        }
+        SettingsCommand::Judge { profile, off } => {
+            let named = match (&profile, off) {
+                (Some(profile), false) => Some(profile.clone()),
+                (None, true) => None,
+                _ => bail!("pass --profile <id> or --off"),
+            };
+            runtime.set_judge(named.clone())?;
+            println!("judge\t{}", named.unwrap_or_else(|| "none".to_owned()));
         }
         SettingsCommand::Telemetry { on, off } => {
             if on == off {

@@ -1310,3 +1310,61 @@ fn cli_switches_the_turbo_mode_of_a_task() {
         false,
     );
 }
+
+#[test]
+fn cli_names_the_judge_and_shows_whether_one_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let settings = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"settings"), args].concat(), success)
+    };
+    // no judge is named on a fresh home.
+    assert!(
+        settings(&["show"], true)
+            .contains("judge\tnone. a command no rule decides waits for an operator")
+    );
+    // the judge must be a saved profile.
+    let refused = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .arg("--home")
+        .arg(home)
+        .args(["settings", "judge", "--profile", "missing"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    // an operator saves a profile and names it.
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(home, transport).unwrap();
+        let mut profile = acedia_llm::Profile::lore();
+        profile.id = "judge".into();
+        profile.name = "judge".into();
+        app.add_desktop_profile(profile).unwrap();
+    }
+    assert_eq!(
+        settings(&["judge", "--profile", "judge"], true),
+        "judge\tjudge\n"
+    );
+    assert!(settings(&["show"], true).contains("judge\tjudge"));
+    // it is removed again. one direction has to be named.
+    assert_eq!(settings(&["judge", "--off"], true), "judge\tnone\n");
+    settings(&["judge"], false);
+    settings(&["judge", "--profile", "judge", "--off"], false);
+}

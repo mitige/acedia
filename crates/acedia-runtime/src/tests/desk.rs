@@ -2012,3 +2012,38 @@ async fn turbo_mode_is_switched_by_the_operator_tied_to_the_selected_task_and_co
     assert!(app.workspace.read().tasks[&task].turbo);
     assert_eq!(app.target_gate_posture().unwrap().turbo_unfinished_tasks, 1);
 }
+
+#[tokio::test]
+async fn the_judge_is_named_by_the_operator_kept_with_the_home_and_never_invented() {
+    let home = home();
+    let app = seeded(&home);
+    // without a judge, a command that no rule decides waits for an operator.
+    assert_eq!(app.judge(), None);
+    // a judge must be a profile the operator saved.
+    assert!(app.set_judge(Some("missing".into())).is_err());
+    assert_eq!(app.judge(), None);
+    let mut profile = acedia_llm::Profile::lore();
+    profile.id = "judge".into();
+    profile.name = "judge".into();
+    app.add_desktop_profile(profile).unwrap();
+    app.set_judge(Some("judge".into())).unwrap();
+    assert_eq!(app.judge(), Some("judge".into()));
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert!(events.contains(&"judge_set".to_owned()));
+    // the choice is kept with the home and read again by a new process.
+    drop(app);
+    let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    assert_eq!(app.judge(), Some("judge".into()));
+    // it can be removed again.
+    app.set_judge(None).unwrap();
+    assert_eq!(app.judge(), None);
+    drop(app);
+    let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    assert_eq!(app.judge(), None);
+}

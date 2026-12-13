@@ -1692,6 +1692,63 @@ fn models<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                                 "recover now",
                                 theme,
                             )
+                        })
+                        // the judge is named per profile. naming a judge
+                        // lets commands run without an operator, so the first
+                        // click only asks.
+                        .child(if state.judge.as_deref() == Some(model.id.as_str()) {
+                            action::<S>(
+                                chip(
+                                    &format!("profile-judge-{}", model.id),
+                                    "no judge",
+                                    false,
+                                    theme,
+                                ),
+                                |state| state.pending_ops.push(UiOp::SetJudge(None)),
+                            )
+                        } else if state.judge_confirm.as_deref() == Some(model.id.as_str()) {
+                            row()
+                                .gap(5.0)
+                                .flex_wrap()
+                                .child(action::<S>(
+                                    chip(
+                                        &format!("judge-confirm-{}", model.id),
+                                        "let it judge",
+                                        true,
+                                        theme,
+                                    ),
+                                    {
+                                        let id = model.id.clone();
+                                        move |state| {
+                                            state.judge_confirm = None;
+                                            state
+                                                .pending_ops
+                                                .push(UiOp::SetJudge(Some(id.clone())));
+                                        }
+                                    },
+                                ))
+                                .child(action::<S>(
+                                    chip(
+                                        &format!("judge-keep-{}", model.id),
+                                        "not now",
+                                        false,
+                                        theme,
+                                    ),
+                                    |state| state.judge_confirm = None,
+                                ))
+                        } else {
+                            action::<S>(
+                                chip(
+                                    &format!("profile-judge-{}", model.id),
+                                    "use as judge",
+                                    false,
+                                    theme,
+                                ),
+                                {
+                                    let id = model.id.clone();
+                                    move |state| state.judge_confirm = Some(id.clone())
+                                },
+                            )
                         }),
                 ),
         );

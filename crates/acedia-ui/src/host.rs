@@ -818,6 +818,7 @@ impl DesktopShell {
                 UiOp::Decide { review, allow } => self.decide(review, allow),
                 UiOp::AlwaysAllow(review) => self.always_allow(review),
                 UiOp::RecoverProfile(id) => self.recover_profile(id),
+                UiOp::SetJudge(profile) => self.ui.set_judge(self.runtime.as_ref(), profile),
                 UiOp::ReplayTraffic(parent) => self.replay_traffic(parent),
                 UiOp::RefreshTraffic(target) => {
                     if self.traffic_task() == Some(target.id)

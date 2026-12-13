@@ -7,6 +7,7 @@ pub mod coverage;
 pub mod evidence;
 pub mod guard;
 pub mod hypothesis;
+pub mod judge;
 pub mod model;
 pub mod risk;
 pub mod store;

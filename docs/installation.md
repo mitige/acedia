@@ -92,6 +92,29 @@ acedia --home /path/to/copy task posture
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
 
+### the judge
+
+a command that no rule decides waits for an operator. an operator can name a model profile as a judge for such commands. the judge does not decide anything. it answers eight fixed questions about the one call, each with `yes`, `no` or `unknown` and one line of evidence, and acedia takes the decision from the answers:
+
+- an answer of `yes` to a destructive question, or to the question about the operator's policy, denies the command;
+- an answer of `unknown` to one of those questions, or to any question of a command that may write, asks an operator;
+- a read-only command is allowed, and so is a command that is a normal technique of the trade.
+
+the judge sees one call and nothing else: the questions and the arguments of that command. it is not told what came before. its reply is read strictly. prose, a code fence, a missing answer or an answer outside the three words is refused, and the command waits for an operator. a judge that fails, or arguments too large for it, lead to the same: nothing is ever allowed because a judge could not be asked or understood.
+
+a rule that matches a command decides before any judge is asked. a command that a rule denies, a program that can run arbitrary code or cause unbounded damage, and a question put to an operator never reach the judge.
+
+the record of each judged request keeps the model that answered, what it answered, and the reason of the decision. an operator can read afterwards why a command ran.
+
+```sh
+acedia --home /path/to/copy settings judge --profile <profile-id>
+acedia --home /path/to/copy settings judge --off
+```
+
+in the desktop, the models panel has `use as judge` beside each saved profile. naming a judge lets commands run without an operator, so the first click only asks. the judge is one profile of its own. it shares no chain with the work of a task.
+
+the reference application can also carry a policy written by the operator and the current message of the operator into the review. acedia carries neither, and its judge answers the question about the operator's policy without one.
+
 ### turbo mode
 
 turbo mode lets a task act without an operator. each request the task raises is accepted at once, and the request is kept with `turbo` as the one who decided, so that what was accepted without a click can be read afterwards in the requests of the task.

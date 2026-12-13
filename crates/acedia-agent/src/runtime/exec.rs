@@ -205,6 +205,37 @@ fn request_headers(args: &Value) -> Result<Vec<(String, String)>, ToolError> {
     Ok(headers)
 }
 
+/// asks the judge about one call. `None` when the operator named no judge.
+/// the judge is a model of its own: it shares no chain with the work.
+async fn ask_judge(
+    runtime: &ToolRuntime,
+    ctx: &ToolContext,
+    args: &Value,
+) -> Option<acedia_core::judge::JudgeVerdict> {
+    let profile = runtime.judge();
+    let assignment = acedia_llm::Assignment {
+        chain_id: super::JUDGE_CHAIN.to_owned(),
+        task_id: Some(ctx.task_id),
+        intent_id: None,
+        session_id: None,
+        role: acedia_core::model::JUDGE_ACTOR.to_owned(),
+        rotate: false,
+    };
+    let pool = runtime.pool.clone();
+    let verdict = acedia_core::judge::judge("bash", args, |system, input| async move {
+        let request = acedia_llm::CompletionRequest::text(vec![
+            acedia_llm::Message::system(system),
+            acedia_llm::Message::user(input),
+        ]);
+        pool.complete(&assignment, &request)
+            .await
+            .map(|completion| (completion.content, completion.model))
+            .map_err(|error| error.to_string())
+    })
+    .await;
+    profile.is_some().then_some(verdict)
+}
+
 /// refusals do not authorize a retry. match pending requests by stored
 /// target, never the display text, and never reuse a past grant as authority.
 pub(super) async fn approval_for_target(
@@ -628,15 +659,63 @@ pub(crate) async fn bash(
                     if human_only {
                         approval = approval.marked_human_only();
                     }
-                    let id = approval.id;
-                    runtime.workspace.write().approvals.insert(id, approval);
-                    runtime.workspace.write().activity(
-                        Some(ctx.task_id),
-                        &ctx.actor(),
-                        "approval_requested",
-                        &id.to_string(),
-                    );
-                    runtime.await_approval(id).await?;
+                    // no rule decided this command, and nothing marks it for
+                    // an operator. when the operator named a judge, a model
+                    // answers fixed questions about the call and the code
+                    // decides from the answers. a rule that matches decides
+                    // on its own: the judge is not asked then. every failure
+                    // of the judge leaves the request to an operator.
+                    let verdict = if human_only || guard.rule_decides("bash", &command) {
+                        None
+                    } else {
+                        ask_judge(runtime, ctx, args).await
+                    };
+                    if let Some(verdict) = verdict {
+                        approval = approval.decided_by_judge(verdict);
+                        let reason = approval
+                            .judge
+                            .as_ref()
+                            .map(|verdict| verdict.reason.clone())
+                            .unwrap_or_default();
+                        let id = approval.id;
+                        let decision = approval.decision;
+                        let event = match decision {
+                            ApprovalDecision::Allowed => "judge_allowed",
+                            ApprovalDecision::Denied => "judge_denied",
+                            _ => "judge_asks",
+                        };
+                        {
+                            let mut workspace = runtime.workspace.write();
+                            workspace.approvals.insert(id, approval);
+                            workspace.activity(
+                                Some(ctx.task_id),
+                                acedia_core::model::JUDGE_ACTOR,
+                                event,
+                                &id.to_string(),
+                            );
+                        }
+                        match decision {
+                            ApprovalDecision::Allowed => {}
+                            ApprovalDecision::Denied => {
+                                return Err(ToolError::Denied(format!(
+                                    "the judge denied this command: {reason}"
+                                )));
+                            }
+                            // the judge could not decide. the request waits
+                            // for an operator.
+                            _ => runtime.await_approval(id).await?,
+                        }
+                    } else {
+                        let id = approval.id;
+                        runtime.workspace.write().approvals.insert(id, approval);
+                        runtime.workspace.write().activity(
+                            Some(ctx.task_id),
+                            &ctx.actor(),
+                            "approval_requested",
+                            &id.to_string(),
+                        );
+                        runtime.await_approval(id).await?;
+                    }
                 }
             }
         }

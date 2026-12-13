@@ -382,6 +382,18 @@ impl AppRuntime {
                 approval_wait: std::time::Duration::ZERO,
                 ..ToolLimits::default()
             });
+        // the judge is a model of its own, named by the operator. it is
+        // asked only about a command that no rule decides.
+        let judge = database
+            .get_json("settings", "judge")?
+            .and_then(|document| document.get("profile").cloned())
+            .and_then(|profile| {
+                profile
+                    .as_str()
+                    .filter(|profile| !profile.is_empty())
+                    .map(str::to_owned)
+            });
+        runtime.set_judge(judge);
         for task_id in task_ids {
             runtime.restore_traces(task_id)?;
         }
@@ -1007,6 +1019,41 @@ impl AppRuntime {
             "operator",
             "execution_backend_selected",
             &serde_json::json!({"backend": choice.label()}),
+        )?;
+        Ok(())
+    }
+
+    /// the profile that answers as the judge, when the operator named one.
+    pub fn judge(&self) -> Option<String> {
+        self.runtime().judge()
+    }
+
+    /// names the profile that answers as the judge, or removes it. the judge
+    /// is asked about a command that no rule decides. it shares no chain
+    /// with the work. the choice is stored with an audit row and applies
+    /// after a restart.
+    pub fn set_judge(&self, profile: Option<String>) -> Result<(), RuntimeError> {
+        if let Some(profile) = &profile
+            && !self
+                .pool
+                .profiles()
+                .iter()
+                .any(|stored| stored.id == *profile)
+        {
+            return Err(RuntimeError::Message(format!(
+                "no model profile {profile} was saved"
+            )));
+        }
+        self.database.put_json(
+            "settings",
+            "judge",
+            &serde_json::json!({"profile": profile}),
+        )?;
+        self.runtime().set_judge(profile.clone());
+        self.database.audit(
+            "operator",
+            "judge_set",
+            &serde_json::json!({"profile": profile}),
         )?;
         Ok(())
     }

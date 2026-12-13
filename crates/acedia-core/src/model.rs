@@ -711,10 +711,16 @@ pub struct Approval {
     /// only an operator may decide this request. turbo mode never accepts it.
     #[serde(default)]
     pub human_only: bool,
+    /// what the judge answered, when a judge was asked about this request.
+    /// the record says which model answered and what it said.
+    #[serde(default)]
+    pub judge: Option<crate::judge::JudgeVerdict>,
 }
 
 /// the actor recorded with a request that turbo mode accepted.
 pub const TURBO_ACTOR: &str = "turbo";
+/// the actor recorded with a request that the judge decided.
+pub const JUDGE_ACTOR: &str = "judge";
 
 /// opaque identity of the exact request reviewed, including the task, held
 /// intent and unabridged input. no untrusted text is carried by a click.
@@ -764,7 +770,32 @@ impl Approval {
             company_id: None,
             scope_applied_at: None,
             human_only: false,
+            judge: None,
         }
+    }
+
+    /// the judge decided this request. the request is recorded with `judge`
+    /// as the one who decided and with what the model answered. the code
+    /// took the decision: the model only answered fixed questions.
+    pub fn decided_by_judge(mut self, verdict: crate::judge::JudgeVerdict) -> Self {
+        use crate::judge::JudgeAction;
+        self.judge = Some(verdict.clone());
+        match verdict.action {
+            JudgeAction::Allow => {
+                self.decision = ApprovalDecision::Allowed;
+                self.decided_by = Some(JUDGE_ACTOR.to_owned());
+                self.decided_at = Some(now());
+            }
+            JudgeAction::Deny => {
+                self.decision = ApprovalDecision::Denied;
+                self.decided_by = Some(JUDGE_ACTOR.to_owned());
+                self.decided_at = Some(now());
+            }
+            // the judge could not decide. the request waits for an operator,
+            // and its record says why the judge did not decide.
+            JudgeAction::Ask => {}
+        }
+        self
     }
 
     /// marks a request that only an operator may decide: a rule denies the
@@ -864,6 +895,7 @@ impl Approval {
             (Some(ApprovalActor::System), Some("system")) => "system",
             (None, Some("timeout")) => "legacy timeout",
             (None, Some("turbo")) => "turbo",
+            (None, Some("judge")) => "judge",
             (None, Some("operator")) => "operator",
             _ if self.is_pending() => "pending",
             _ => "unknown",

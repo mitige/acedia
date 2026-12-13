@@ -134,6 +134,8 @@ impl ProfileForm {
 
 impl AppState {
     pub(crate) fn refresh_models(&mut self, runtime: &AppRuntime) {
+        // the judge is read with the profiles: the panel marks which of them it is.
+        self.judge = runtime.judge();
         let pool = runtime.pool();
         let records = pool.records();
         self.saved_profiles = pool.profiles();
@@ -294,6 +296,28 @@ impl AppState {
                 self.profile_form.notice = Some("profile removed locally.");
             }
             Err(reason) => self.profile_form.notice = Some(reason),
+        }
+    }
+
+    /// names the profile that judges a command that no rule decides, or
+    /// removes it. a judge shares no chain with the work.
+    pub(crate) fn set_judge(&mut self, runtime: Option<&AppRuntime>, profile: Option<String>) {
+        let Some(runtime) = runtime else {
+            self.profile_form.notice = Some(UNAVAILABLE);
+            return;
+        };
+        self.judge_confirm = None;
+        match runtime.set_judge(profile) {
+            Ok(()) => {
+                self.refresh_models(runtime);
+                self.profile_form.notice = Some(
+                    "the judge is named. a command no rule decides is judged before an operator is asked.",
+                );
+            }
+            Err(_) => {
+                self.profile_form.notice =
+                    Some("the judge was not named. it must be a profile that was saved.");
+            }
         }
     }
 

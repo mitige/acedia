@@ -1327,7 +1327,7 @@
       "verification": [
         "acedia_agent::runtime::tests::bash_runs_one_simple_command_under_intercept_rules"
       ],
-      "remaining": "bash passes deny, ask, allow-by-rule and turbo decisions and a code-denied program falls back to approval; the model judge fallback, 2000-entry audit ring and target-only mode are missing"
+      "remaining": "bash passes deny, ask, allow-by-rule and turbo decisions, a code-denied program falls back to approval, and a judge answers a command that no rule decides. the 2000-entry audit ring of intercept decisions and the target-only mode for the planner and the main agent are missing"
     },
     {
       "id": "U082",
@@ -1335,10 +1335,21 @@
       "behavior": "Optional structured model judge when no rule decides.",
       "invariants": "Independent configured model, bounded sanitized context and closed decision contract; assistant thinking/prose is not authorization. Provider failure cannot silently auto-approve; approval records identify model source.",
       "integrations": "LLM profile/provider, approval history.",
-      "acedia": "crates/acedia-core/src/guard.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "there is no model judge for a command no rule decides. such a command waits for the operator"
+      "acedia": "crates/acedia-core/src/judge.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_core::judge::tests::the_decision_follows_the_answers_in_a_fixed_order",
+        "acedia_core::judge::tests::only_the_exact_answer_object_is_read",
+        "acedia_core::judge::tests::every_failure_asks_an_operator_and_nothing_else_decides",
+        "acedia_core::judge::tests::the_prompt_is_owned_by_the_code_and_names_every_question",
+        "acedia_agent::runtime::tests::a_judge_decides_a_command_that_no_rule_decides_and_its_record_names_it",
+        "acedia_agent::runtime::tests::a_rule_that_matches_decides_before_any_judge_is_asked",
+        "acedia_runtime::tests::desk::the_judge_is_named_by_the_operator_kept_with_the_home_and_never_invented",
+        "cli_names_the_judge_and_shows_whether_one_is_named",
+        "acedia_ui::host::selection_tests::the_models_panel_names_a_judge_in_two_steps_and_removes_it_at_once"
+      ],
+      "remaining": null,
+      "note": "the judge is asked only about a command that no rule decides and that nothing marks for an operator. it is the closed-question judge of the reference: the model answers eight fixed questions and the code decides. acedia binds no message of the operator and carries no operator policy into the review, so that question is answered without one. only the command tool waits for an operator on a rule, so only that tool is judged"
     },
     {
       "id": "U083",

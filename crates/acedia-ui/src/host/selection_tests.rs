@@ -1476,6 +1476,54 @@ fn the_tasks_panel_turns_turbo_mode_on_in_two_steps_and_off_at_once() {
 }
 
 #[test]
+fn the_models_panel_names_a_judge_in_two_steps_and_removes_it_at_once() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.enter_profile();
+    f.type_field("profile-key", "env:FIXTURE_AI_KEY");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.app.judge(), None);
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("use as judge"), "{shown}");
+    // naming a judge lets commands run without an operator. the first click
+    // only asks.
+    f.click("profile-judge-local");
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.shell.state.ui.judge_confirm.as_deref(), Some("local"));
+    assert_eq!(f.app.judge(), None);
+    f.click("judge-keep-local");
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.app.judge(), None);
+    assert!(f.shell.state.ui.judge_confirm.is_none());
+    // the second click names the judge, and the panel marks the profile.
+    f.click("profile-judge-local");
+    f.shell.frame(2.0 + f.epoch);
+    f.click("judge-confirm-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.app.judge(), Some("local".to_owned()));
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("no judge"), "{shown}");
+    assert!(!shown.contains("use as judge"), "{shown}");
+    // the choice is kept with the home.
+    let other = acedia_runtime::AppRuntime::open_with(
+        f.home.path(),
+        std::sync::Arc::new(acedia_llm::MockTransport::default()),
+    )
+    .unwrap();
+    assert_eq!(other.judge(), Some("local".to_owned()));
+    drop(other);
+    // removing the judge happens at once.
+    f.click("profile-judge-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    assert_eq!(f.app.judge(), None);
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("use as judge"), "{shown}");
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

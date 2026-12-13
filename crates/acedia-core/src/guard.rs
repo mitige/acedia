@@ -547,6 +547,14 @@ impl Guard {
         }
     }
 
+    /// whether one of the stored rules matches this command. a rule that
+    /// matches decides, and no judge is asked about the command.
+    pub fn rule_decides(&self, tool: &str, command: &str) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule_matches(rule, tool, command))
+    }
+
     /// whether one of the stored rules denies this command. in turbo mode
     /// such a command waits for an operator, and it is marked as one only an
     /// operator may decide.

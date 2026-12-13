@@ -1,8 +1,29 @@
-# checkpoint: turbo mode for a task
+# checkpoint: a judge for a command that no rule decides
 
-the working tree is based on `fb2066e`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `5ce17d7`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## a judge for a command that no rule decides
+
+**a command that no rule decided always waited for an operator.** an operator can now name a model profile as a judge for such commands. the judge is the closed-question judge of the reference, and [its code](<../crates/acedia-core/src/judge.rs>) keeps the model on a short leash.
+
+- **the model decides nothing.** it answers eight fixed questions about the one call, each with `yes`, `no` or `unknown` and one line of evidence. the decision is taken in code from the answers.
+- **what denies and what asks.** an answer of `yes` to a destructive question, or to the question about the operator's policy, denies the command. an answer of `unknown` to one of those questions, or to any question of a command that may write, asks an operator. a read-only command is allowed, and so is a normal technique of the trade.
+- **the reply is read strictly.** prose, a code fence, a missing answer, an answer outside the three words, a line of evidence that is too long or broken: each is refused, and the command waits. a judge that fails, or arguments too large for it, lead to the same. nothing is ever allowed because a judge could not be asked or understood.
+- **the judge sees one call and nothing else.** it is not told what came before. it is one profile of its own and shares no chain with the work of a task.
+- **a rule outranks it.** a rule that matches a command decides before any judge is asked. a command that a rule denies, a program that can run arbitrary code or cause unbounded damage, and a question put to an operator never reach it.
+- **the record says where a decision came from.** each judged request keeps the model that answered, its eight answers and the reason of the decision.
+
+**where it is named.** `acedia settings judge --profile <id>` names a saved profile, and `--off` removes it. in the desktop, the models panel has `use as judge` beside each profile. naming a judge lets commands run without an operator, so the first click only asks. the choice is kept with the home.
+
+**what the tests taught about the examples.** three commands i first chose for the tests never reach a judge, and rightly so. `rm`, a service manager and a shell can run arbitrary code or cause unbounded damage, and acedia keeps them for an operator whatever their arguments. the tests now use an ordinary client with a destructive request. and the tools refuse any arguments over 64 kilobytes before a handler runs, so the larger cap of the judge cannot be reached through the command tool. it stays as a guard, and a test of the judge itself covers it.
+
+**one difference from the reference.** that application can carry a policy written by the operator and the current message of the operator into the review. acedia carries neither, and its judge answers the question about the operator's policy without one. only the command tool waits for an operator on a rule, so only that tool is judged.
+
+**what was observed.** [four tests of the judge](<../crates/acedia-core/src/judge.rs>) followed the decision through each rule, refused every form of reply that is not the exact answer object, saw every failure ask an operator, and checked that the prompt names every question. [two tool tests](<../crates/acedia-agent/src/runtime/tests.rs>) saw a command allowed with its record, a destructive request denied with its reason, an undecided command left to an operator, a failing judge and a prose reply leave the command waiting, and a matching rule decide before any judge was asked. the naming of the judge was covered by a runtime test, a command line test and a desktop test.
+
+the inventory now counts 12 implemented rows, 93 in progress and 37 planned. [u082](<feature-inventory.md>) is the twelfth.
 
 ## turbo mode for a task
 
@@ -403,7 +424,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 490 tests passed with no failures or ignores: 98 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 85 agent, 75 runtime, 85 ui, 17 cli integration and 19 verifier tests. all 484 from the previous checkpoint still passed, with six additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 499 tests passed with no failures or ignores: 102 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 87 agent, 76 runtime, 86 ui, 18 cli integration and 19 verifier tests. all 490 from the previous checkpoint still passed, with nine additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -443,7 +464,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 556 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 589 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 565 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 598 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -467,7 +488,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the scenes that show the tasks panel changed, because the panel has a control for turbo mode and says whether the mode is on. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `bf305660a6fd99cdf18366bde837553bfbd1e8590b0f4dffced52cab7fe679dd`. the llm and verifier hashes did not change. the installer repeated the same 490 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the models scene changed because a profile has the control that names it as the judge. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `ee4a437a6ba69096099b3a8faf62e0577b80d5d6bb54979a902661ef5fa971a6`. the llm and verifier hashes did not change. the installer repeated the same 499 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: turbo mode for a task
+
+the earlier verification compared the same twelve rune scenes. the scenes that show the tasks panel had changed with the control for turbo mode. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `bf305660a6fd99cdf18366bde837553bfbd1e8590b0f4dffced52cab7fe679dd`. the installer repeated 490 tests before copying binaries.
 
 ## previous installation: the target gate and the posture of the unfinished tasks
 
