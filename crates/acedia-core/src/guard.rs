@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
@@ -17,9 +17,14 @@ pub fn scope_host(target: &str) -> Option<String> {
         return None;
     }
     if let Ok(url) = Url::parse(&trimmed) {
-        return url
-            .host_str()
-            .map(|host| host.trim_matches(['[', ']']).to_lowercase());
+        if let Some(host) = url.host_str() {
+            return Some(host.trim_matches(['[', ']']).to_lowercase());
+        }
+        // a URL without a host names no host. an address of the sixth version
+        // written without brackets reads as a scheme and is read below.
+        if trimmed.parse::<IpAddr>().is_err() {
+            return None;
+        }
     }
     let authority = trimmed
         .split('/')
@@ -50,64 +55,372 @@ fn ipv4_in_cidr(ip: Ipv4Addr, network: Ipv4Addr, prefix: u8) -> bool {
     (u32::from(ip) & mask) == (u32::from(network) & mask)
 }
 
-pub fn pattern_matches(pattern: &str, target: &str) -> bool {
-    let pattern = pattern.trim().to_lowercase();
-    let Some(host) = scope_host(target) else {
-        return false;
-    };
-    if pattern == "*" || pattern == host {
-        return true;
-    }
-    if let Some(suffix) = pattern.strip_prefix("*.") {
-        return host.ends_with(&format!(".{suffix}")) && host.len() > suffix.len() + 1;
-    }
-    if let Some(cidr) = pattern.strip_prefix("cidr:") {
-        let Some((net, prefix)) = cidr.split_once('/') else {
-            return false;
-        };
-        let (Ok(net), Ok(ip), Ok(prefix)) = (
-            net.parse::<Ipv4Addr>(),
-            host.parse::<Ipv4Addr>(),
-            prefix.parse::<u8>(),
-        ) else {
-            return false;
-        };
-        return ipv4_in_cidr(ip, net, prefix);
-    }
-    false
+/// the kind of a scope pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternKind {
+    /// `*`: any host.
+    Any,
+    /// a host or an address, exactly.
+    Host,
+    /// `*.example.com`: the host and its subdomains, on a label boundary.
+    Suffix,
+    /// `cidr:network/prefix`: a range of addresses.
+    Cidr,
+    /// `fuzzy:text`: a part of a name.
+    FuzzyDomain,
+    /// `fuzzyip:text`: a part of an address.
+    FuzzyIp,
+    /// `url:https://host/path`: a URL, exactly as written.
+    Url,
+    /// `fuzzyurl:text`: a part of a URL.
+    FuzzyUrl,
 }
 
-/// an operator-entered allow rule is a host pattern only: `*`, a bare host,
-/// `*.suffix` or `cidr:network/prefix`. urls, credentials, ports, paths and
-/// whitespace are refused, because `pattern_matches` compares a pattern with
-/// a bare host and would otherwise never grant what it appears to grant.
-pub fn scope_pattern_valid(pattern: &str) -> bool {
+impl PatternKind {
+    /// how specific the kind is. when several rules match, the most specific
+    /// one names the reason.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::FuzzyDomain | Self::FuzzyIp | Self::FuzzyUrl => 1,
+            Self::Cidr => 2,
+            Self::Suffix => 3,
+            Self::Host | Self::Url => 4,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "any host",
+            Self::Host => "host",
+            Self::Suffix => "domain suffix",
+            Self::Cidr => "address range",
+            Self::FuzzyDomain => "part of a name",
+            Self::FuzzyIp => "part of an address",
+            Self::Url => "url",
+            Self::FuzzyUrl => "part of a url",
+        }
+    }
+}
+
+/// the kind of a pattern, read from its writing.
+pub fn pattern_kind(pattern: &str) -> PatternKind {
     let pattern = pattern.trim();
-    if pattern.is_empty() || pattern.len() > 253 || pattern != pattern.to_lowercase() {
-        return false;
-    }
-    if let Some(cidr) = pattern.strip_prefix("cidr:") {
-        let Some((network, prefix)) = cidr.split_once('/') else {
-            return false;
-        };
-        return network.parse::<Ipv4Addr>().is_ok()
-            && !prefix.is_empty()
-            && prefix.chars().all(|character| character.is_ascii_digit())
-            && prefix.parse::<u8>().is_ok_and(|prefix| prefix <= 32);
-    }
     if pattern == "*" {
-        return true;
+        PatternKind::Any
+    } else if pattern.starts_with("*.") {
+        PatternKind::Suffix
+    } else if pattern.starts_with("cidr:") {
+        PatternKind::Cidr
+    } else if pattern.starts_with("fuzzyip:") {
+        PatternKind::FuzzyIp
+    } else if pattern.starts_with("fuzzy:") {
+        PatternKind::FuzzyDomain
+    } else if pattern.starts_with("fuzzyurl:") {
+        PatternKind::FuzzyUrl
+    } else if pattern.starts_with("url:") {
+        PatternKind::Url
+    } else {
+        PatternKind::Host
     }
-    let host = pattern.strip_prefix("*.").unwrap_or(pattern);
-    !host.is_empty()
-        && host.chars().all(|character| {
-            character.is_ascii_lowercase()
-                || character.is_ascii_digit()
-                || matches!(character, '.' | '-')
+}
+
+fn is_shell_free(text: &str) -> bool {
+    text.chars().all(|c| !c.is_whitespace() && !c.is_control())
+}
+
+/// the name in the form a lookup uses: trimmed, in lower case, without its
+/// trailing dot, and in ASCII where it has another writing. `None` when
+/// nothing is left.
+fn canonical_name(text: &str) -> String {
+    let name = text.trim().trim_end_matches('.').to_lowercase();
+    match url::Host::parse(&name) {
+        Ok(url::Host::Domain(domain)) => domain.to_string(),
+        _ => name,
+    }
+}
+
+/// reads a name a rule is about: it must be a name with at least two labels.
+/// it refuses an address, a single label, a wildcard or a URL character, an
+/// empty label, whitespace, and a name in another writing that has no single
+/// form.
+fn valid_rule_name(text: &str) -> Result<String, String> {
+    if !is_shell_free(text) {
+        return Err("contains whitespace or a control character".to_owned());
+    }
+    let name = canonical_name(text);
+    if name.is_empty() {
+        return Err("is empty".to_owned());
+    }
+    if name.parse::<IpAddr>().is_ok() {
+        return Err("is an address: write the address itself or cidr:network/prefix".to_owned());
+    }
+    let labels: Vec<&str> = name.split('.').collect();
+    if labels.iter().any(|label| label.is_empty()) {
+        return Err("has an empty label".to_owned());
+    }
+    // a single label would match nothing as a name. localhost is the one
+    // name of a single label that a host really has.
+    if labels.len() < 2 && name != "localhost" {
+        return Err("is a single label, not a name such as example.com".to_owned());
+    }
+    if labels
+        .last()
+        .is_some_and(|label| label.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(
+            "looks like an address: write the address itself or cidr:network/prefix".to_owned(),
+        );
+    }
+    if name.contains(['*', '/', ':']) {
+        return Err(
+            "contains a wildcard or a URL character (*, / or :). write a host such as example.com, or url:https://host/path for a URL"
+                .to_owned(),
+        );
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("holds a character that is no part of a name".to_owned());
+    }
+    // a name in another writing that could not be mapped has no single form.
+    if url::Host::parse(&name).is_err() && !name.is_ascii() {
+        return Err("is not a valid internationalized name".to_owned());
+    }
+    Ok(name)
+}
+
+fn canonical_address(text: &str) -> Option<String> {
+    let bare = text.trim().split('%').next().unwrap_or_default();
+    bare.parse::<IpAddr>().ok().map(|ip| match ip {
+        IpAddr::V6(v6) => v6.to_canonical().to_string(),
+        v4 => v4.to_string(),
+    })
+}
+
+/// reads a range `network/prefix`. the host bits beyond the prefix are zero.
+fn canonical_range(text: &str) -> Option<String> {
+    let (network, prefix) = text.rsplit_once('/')?;
+    let prefix: u8 = prefix.parse().ok()?;
+    match network.parse::<IpAddr>().ok()? {
+        IpAddr::V4(ip) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            Some(format!(
+                "{}/{}",
+                Ipv4Addr::from(u32::from(ip) & mask),
+                prefix
+            ))
+        }
+        IpAddr::V6(ip) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            Some(format!(
+                "{}/{}",
+                Ipv6Addr::from(u128::from(ip) & mask),
+                prefix
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn range_holds(range: &str, address: &IpAddr) -> bool {
+    let Some((network, prefix)) = range.rsplit_once('/') else {
+        return false;
+    };
+    let Ok(prefix) = prefix.parse::<u8>() else {
+        return false;
+    };
+    match (network.parse::<IpAddr>(), address) {
+        (Ok(IpAddr::V4(net)), IpAddr::V4(ip)) => ipv4_in_cidr(*ip, net, prefix),
+        (Ok(IpAddr::V6(net)), IpAddr::V6(ip)) => {
+            let prefix = prefix.min(128);
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            u128::from(*ip) & mask == u128::from(net) & mask
+        }
+        _ => false,
+    }
+}
+
+/// reads a scope rule about to be stored. it returns the pattern in its
+/// canonical form, or the reason it is refused. a rule is one of:
+///
+/// - `*`, any host;
+/// - a host or an address, exactly;
+/// - `*.example.com`, the host and its subdomains on a label boundary;
+/// - `cidr:network/prefix`, a range of addresses;
+/// - `fuzzy:text`, a part of a name;
+/// - `fuzzyip:text`, a part of an address;
+/// - `url:https://host/path`, a URL exactly as written;
+/// - `fuzzyurl:text`, a part of a URL.
+///
+/// a rule that would be stored and never match is refused, with its reason:
+/// an empty label, a single label, an address written where a name belongs, a
+/// malformed range, or a URL without a host.
+pub fn scope_pattern(pattern: &str) -> Result<String, String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() || pattern.len() > 1024 {
+        return Err("is empty or too long".to_owned());
+    }
+    if !is_shell_free(pattern) {
+        return Err("contains whitespace or a control character".to_owned());
+    }
+    let lower = pattern.to_lowercase();
+    Ok(match pattern_kind(&lower) {
+        PatternKind::Any => "*".to_owned(),
+        PatternKind::Suffix => {
+            let suffix = valid_rule_name(&lower["*.".len()..])?;
+            format!("*.{suffix}")
+        }
+        PatternKind::Cidr => {
+            let range = canonical_range(&lower["cidr:".len()..])
+                .ok_or_else(|| "is not a range such as cidr:10.0.0.0/8".to_owned())?;
+            format!("cidr:{range}")
+        }
+        PatternKind::FuzzyDomain => {
+            let text = &lower["fuzzy:".len()..];
+            let text = canonical_name(text);
+            if text.is_empty() || text.contains("..") {
+                return Err("is empty or has an empty label".to_owned());
+            }
+            format!("fuzzy:{text}")
+        }
+        PatternKind::FuzzyIp => {
+            let text = &lower["fuzzyip:".len()..];
+            if text.is_empty()
+                || !text
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+            {
+                return Err(
+                    "is empty or holds a character that is no part of an address".to_owned(),
+                );
+            }
+            // a whole address is kept in the form a comparison uses.
+            match canonical_address(text) {
+                Some(address) => format!("fuzzyip:{address}"),
+                None => format!("fuzzyip:{text}"),
+            }
+        }
+        PatternKind::Url => {
+            let url = &lower["url:".len()..];
+            let parsed = url::Url::parse(url)
+                .map_err(|_| "is not a URL such as url:https://example.com/login".to_owned())?;
+            if parsed.host_str().is_none_or(str::is_empty) {
+                return Err("is a URL without a host".to_owned());
+            }
+            format!("url:{url}")
+        }
+        PatternKind::FuzzyUrl => {
+            let text = &lower["fuzzyurl:".len()..];
+            if text.is_empty() {
+                return Err("is empty".to_owned());
+            }
+            format!("fuzzyurl:{text}")
+        }
+        PatternKind::Host => match canonical_address(&lower) {
+            Some(address) => address,
+            None => valid_rule_name(&lower)?,
+        },
+    })
+}
+
+/// whether a scope rule may be stored. [`scope_pattern`] gives the reason when
+/// it may not.
+pub fn scope_pattern_valid(pattern: &str) -> bool {
+    scope_pattern(pattern).is_ok()
+}
+
+/// the reason a scope rule may not be stored, when it may not.
+pub fn scope_pattern_error(pattern: &str) -> Option<String> {
+    scope_pattern(pattern).err()
+}
+
+/// the most specific rule of a list that matches a target, if any.
+pub fn matching_rule<'a>(rules: &'a [ScopeRule], target: &str) -> Option<&'a ScopeRule> {
+    rules
+        .iter()
+        .filter(|rule| pattern_matches(&rule.pattern, target))
+        .max_by_key(|rule| {
+            (
+                pattern_kind(&rule.pattern).rank(),
+                std::cmp::Reverse(rule.pattern.len()),
+            )
         })
-        && !host.starts_with(['.', '-'])
-        && !host.ends_with(['.', '-'])
-        && !host.contains("..")
+}
+
+pub fn pattern_matches(pattern: &str, target: &str) -> bool {
+    let pattern = pattern.trim().to_lowercase();
+    let raw = target.trim();
+    let host = scope_host(raw);
+    // a name is read in its canonical form on both sides of a comparison, so
+    // a rule stored as Example.COM. still matches example.com.
+    let name = host.as_deref().map(canonical_name);
+    match pattern_kind(&pattern) {
+        PatternKind::Any => host.is_some(),
+        PatternKind::Host => {
+            if let Some(address) = canonical_address(&pattern) {
+                return host
+                    .as_deref()
+                    .and_then(canonical_address)
+                    .is_some_and(|got| got == address);
+            }
+            name.as_deref() == Some(pattern.as_str())
+        }
+        PatternKind::Suffix => {
+            let suffix = &pattern["*.".len()..];
+            name.as_deref().is_some_and(|name| {
+                name == suffix
+                    || name.ends_with(&format!(".{suffix}")) && name.len() > suffix.len() + 1
+            })
+        }
+        PatternKind::Cidr => {
+            let range = &pattern["cidr:".len()..];
+            let Some(address) = host.as_deref().and_then(|host| host.parse::<IpAddr>().ok()) else {
+                return false;
+            };
+            let canonical = match address {
+                IpAddr::V6(v6) => v6.to_canonical(),
+                v4 => v4,
+            };
+            range_holds(range, &canonical)
+        }
+        PatternKind::FuzzyDomain => {
+            let text = &pattern["fuzzy:".len()..];
+            name.as_deref()
+                .is_some_and(|name| name.parse::<IpAddr>().is_err() && name.contains(text))
+        }
+        PatternKind::FuzzyIp => {
+            let text = &pattern["fuzzyip:".len()..];
+            host.as_deref().is_some_and(|host| {
+                let written = host.to_ascii_lowercase();
+                let canonical = host.parse::<IpAddr>().ok().map(|ip| match ip {
+                    IpAddr::V6(v6) => v6.to_canonical().to_string(),
+                    v4 => v4.to_string(),
+                });
+                written.contains(text)
+                    || canonical.is_some_and(|canonical| canonical.contains(text))
+            })
+        }
+        // a URL is compared as it is written. this reads a URL only where one
+        // is: a host alone names no path.
+        PatternKind::Url => raw.to_lowercase() == pattern["url:".len()..],
+        PatternKind::FuzzyUrl => raw
+            .to_ascii_lowercase()
+            .contains(&pattern["fuzzyurl:".len()..]),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1113,6 +1426,132 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_is_stored_in_one_form_whatever_its_writing() {
+        // a name in upper case, with a trailing dot or in another writing is
+        // the same rule as its canonical form.
+        for (written, canonical) in [
+            ("EXAMPLE.TEST", "example.test"),
+            ("*.Example.test", "*.example.test"),
+            ("example.test.", "example.test"),
+            ("0:0:0:0:0:0:0:1", "::1"),
+            ("cidr:10.1.2.3/8", "cidr:10.0.0.0/8"),
+            ("cidr:FD00::/8", "cidr:fd00::/8"),
+            ("bücher.example", "xn--bcher-kva.example"),
+            ("Fuzzy:Example", "fuzzy:example"),
+            ("fuzzyip:0:0:0:0:0:0:0:1", "fuzzyip:::1"),
+            (
+                "URL:HTTPS://Example.test/Login",
+                "url:https://example.test/login",
+            ),
+        ] {
+            assert_eq!(
+                scope_pattern(written),
+                Ok(canonical.to_owned()),
+                "{written}"
+            );
+        }
+        // both sides of a comparison are read in that form.
+        assert!(pattern_matches(
+            "example.test",
+            "https://EXAMPLE.test.:8443/x"
+        ));
+        assert!(pattern_matches("::1", "http://[0:0:0:0:0:0:0:1]/"));
+        assert!(pattern_matches("cidr:10.0.0.0/8", "10.9.8.7"));
+        assert!(pattern_matches("cidr:fd00::/8", "fd12::1"));
+        // a refused rule names its reason.
+        for (pattern, reason) in [
+            ("com", "a single label"),
+            ("127.1", "an address"),
+            ("cidr:10.0.0.0", "not a range"),
+            ("cidr:10.0.0.0/33", "not a range"),
+            ("fuzzy:..", "empty label"),
+            ("fuzzy:", "empty"),
+            ("fuzzyip:zz", "no part of an address"),
+            ("url:/login", "not a URL"),
+            ("url:mailto:x@example.test", "without a host"),
+            ("fuzzyurl:", "empty"),
+            ("*.com", "a single label"),
+        ] {
+            let error = scope_pattern_error(pattern).unwrap_or_default();
+            assert!(error.contains(reason), "{pattern}: {error}");
+        }
+    }
+
+    #[test]
+    fn each_kind_of_rule_matches_what_it_names_and_nothing_else() {
+        use super::PatternKind;
+        // a part of a name, on no boundary.
+        assert!(pattern_matches("fuzzy:example", "a.example.test"));
+        assert!(pattern_matches("fuzzy:ample", "example.test"));
+        assert!(!pattern_matches("fuzzy:example", "10.0.0.1"));
+        // a suffix stays on a label boundary: it does not let
+        // badexample.test or example.test.evil.net through.
+        assert!(pattern_matches("*.example.test", "a.example.test"));
+        assert!(!pattern_matches("*.example.test", "badexample.test"));
+        assert!(!pattern_matches("*.example.test", "example.test.evil.net"));
+        assert!(pattern_matches("example.test", "example.test"));
+        assert!(!pattern_matches("example.test", "a.example.test"));
+        // a part of an address, as written or in its canonical form.
+        assert!(pattern_matches("fuzzyip:10.0.", "10.0.0.1"));
+        assert!(!pattern_matches("fuzzyip:10.0.", "10.1.0.1"));
+        assert!(pattern_matches("fuzzyip:::1", "http://[0:0:0:0:0:0:0:1]/"));
+        assert!(pattern_matches("fuzzyip:::1", "::1"));
+        // a URL exactly as written, and a part of a URL. a host alone is no
+        // URL, so such a rule matches nothing where only a host is known.
+        assert!(pattern_matches(
+            "url:https://example.test/login",
+            "https://example.test/login"
+        ));
+        assert!(!pattern_matches(
+            "url:https://example.test/login",
+            "https://example.test/login/"
+        ));
+        assert!(!pattern_matches(
+            "url:https://example.test/login",
+            "example.test"
+        ));
+        assert!(pattern_matches(
+            "fuzzyurl:/admin",
+            "https://example.test/admin/users"
+        ));
+        assert!(!pattern_matches(
+            "fuzzyurl:/admin",
+            "https://example.test/login"
+        ));
+        assert!(!pattern_matches("fuzzyurl:/admin", "example.test"));
+        // any host.
+        assert!(pattern_matches("*", "example.test"));
+        assert!(!pattern_matches("*", ""));
+        for (pattern, kind) in [
+            ("*", PatternKind::Any),
+            ("example.test", PatternKind::Host),
+            ("*.example.test", PatternKind::Suffix),
+            ("cidr:10.0.0.0/8", PatternKind::Cidr),
+            ("fuzzy:example", PatternKind::FuzzyDomain),
+            ("fuzzyip:10.0.", PatternKind::FuzzyIp),
+            ("url:https://example.test/", PatternKind::Url),
+            ("fuzzyurl:/admin", PatternKind::FuzzyUrl),
+        ] {
+            assert_eq!(pattern_kind(pattern), kind, "{pattern}");
+        }
+        // the most specific rule that matches names the reason.
+        let rules = [
+            ScopeRule::deny("*.example.test"),
+            ScopeRule::deny("fuzzy:example"),
+            ScopeRule::deny("a.example.test"),
+        ];
+        assert_eq!(
+            matching_rule(&rules, "a.example.test").unwrap().pattern,
+            "a.example.test"
+        );
+        assert_eq!(
+            matching_rule(&rules, "b.example.test").unwrap().pattern,
+            "*.example.test"
+        );
+        assert!(matching_rule(&rules, "other.test").is_none());
+    }
+
+    #[test]
     fn operator_scope_patterns_are_hosts_only() {
         for pattern in [
             "example.test",
@@ -1135,8 +1574,6 @@ mod tests {
             "example.test:8443",
             "*.example.test/path",
             "example .test",
-            "EXAMPLE.TEST",
-            "*.Example.test",
             "a.*.test",
             "*example.test",
             ".example.test",
@@ -1153,7 +1590,11 @@ mod tests {
         // surrounding space is tolerated here; case is not. the runtime
         // handlers trim and lowercase an operator's rule before this check.
         assert!(scope_pattern_valid(" example.test "));
-        assert!(!scope_pattern_valid(" EXAMPLE.test "));
+        // a rule written with spaces around it is trimmed, as a name is.
+        assert_eq!(
+            scope_pattern(" EXAMPLE.test "),
+            Ok("example.test".to_owned())
+        );
     }
 
     #[test]

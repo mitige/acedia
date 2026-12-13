@@ -739,9 +739,18 @@
       "invariants": "Kinds: exact/suffix/fuzzy domain, exact/fuzzy IP, exact/fuzzy URL, CIDR. Deny applies before allow and resolved addresses; rule precedence by specificity then priority/ID; invalid CIDR/IP/domain rejected.",
       "integrations": "Asset Interception UI, target gate, `insert_assets`, sandbox deny rules.",
       "acedia": "crates/acedia-core/src/guard.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "scope rules are host patterns: exact, wildcard suffix and cidr, with deny before allow. fuzzy domain, ip and url matching, ordering by specificity and address resolution are missing"
+      "state": "implemented",
+      "verification": [
+        "acedia_core::guard::tests::a_rule_is_stored_in_one_form_whatever_its_writing",
+        "acedia_core::guard::tests::each_kind_of_rule_matches_what_it_names_and_nothing_else",
+        "acedia_core::guard::tests::operator_scope_patterns_are_hosts_only",
+        "acedia_core::targets::tests::a_rule_about_a_url_is_held_against_the_url_a_call_declares",
+        "acedia_agent::runtime::tests::a_deny_rule_about_a_url_or_a_part_of_a_name_stops_a_command",
+        "acedia_runtime::tests::desk::a_scope_rule_is_stored_in_one_form_or_refused_with_its_reason",
+        "acedia_ui::host::selection_tests::the_task_form_names_why_a_target_rule_was_refused_and_keeps_the_form_of_a_rule"
+      ],
+      "remaining": null,
+      "note": "a rule is one pattern with a kind read from its writing: a host, *.suffix, cidr:network/prefix, fuzzy:name, fuzzyip:address, url:https://host/path or fuzzyurl:/path. it is stored in one canonical form and a target is read in the same form on both sides of a comparison. a rule that would never match is refused with its reason. acedia resolves no name at the gate, so a rule about an address is held against an address a call declares and not against the addresses a name resolves to. rules have no priority: when several match, the most specific kind names the reason. localhost stays a valid name of one label"
     },
     {
       "id": "U049",

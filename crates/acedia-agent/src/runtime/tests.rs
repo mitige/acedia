@@ -3383,3 +3383,54 @@ async fn a_tool_that_names_a_target_in_its_input_is_gated_like_a_command() {
         "{web:?}"
     );
 }
+
+#[tokio::test]
+async fn a_deny_rule_about_a_url_or_a_part_of_a_name_stops_a_command() {
+    let transport = Arc::new(MockTransport::default());
+    let allow = InterceptRule::argv(RuleEffect::Allow, &["printf"]);
+    let fixture = judged_fixture(transport.clone(), vec![allow]);
+    fixture.runtime.set_judge(None);
+    {
+        let mut workspace = fixture.workspace.write();
+        // the task may reach example.test, but not one path on it, and no
+        // name that holds a word.
+        let task = workspace.tasks.get_mut(&fixture.task_id).unwrap();
+        task.scope
+            .push(acedia_core::ScopeRule::allow("*.example.test"));
+        task.scope.push(acedia_core::ScopeRule::deny(
+            "url:https://app.example.test/admin",
+        ));
+        task.scope
+            .push(acedia_core::ScopeRule::deny("fuzzy:secret"));
+    }
+    // the host is allowed and the path is not.
+    let denied = run(&fixture, "printf https://app.example.test/admin").await;
+    assert!(!denied.ok);
+    assert!(
+        denied
+            .output
+            .contains("app.example.test is denied by a scope rule"),
+        "{}",
+        denied.output
+    );
+    // another path on the host goes past the gate.
+    let other = run(&fixture, "printf https://app.example.test/login").await;
+    assert!(!other.ok);
+    assert!(
+        other
+            .output
+            .contains("network commands need the scoped egress proxy"),
+        "{}",
+        other.output
+    );
+    // a rule about a part of a name is held against the host.
+    let fuzzy = run(&fixture, "printf https://secret.example.test/").await;
+    assert!(!fuzzy.ok);
+    assert!(
+        fuzzy
+            .output
+            .contains("secret.example.test is denied by a scope rule"),
+        "{}",
+        fuzzy.output
+    );
+}

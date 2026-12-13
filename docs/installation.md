@@ -94,6 +94,26 @@ acedia --home /path/to/copy task posture
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
 
+### the rules of a scope
+
+a rule of a scope is one pattern. its kind is read from how it is written:
+
+- `example.com` or `10.0.0.5`: that host or that address, exactly;
+- `*.example.com`: that host and its subdomains, on a boundary of names. it does not match `badexample.com` or `example.com.evil.net`;
+- `cidr:10.0.0.0/8`: a range of addresses;
+- `fuzzy:example`: a part of a name, on no boundary;
+- `fuzzyip:10.0.`: a part of an address, as it is written or in its canonical form;
+- `url:https://example.com/login`: a URL, exactly as it is written;
+- `fuzzyurl:/login`: a part of a URL.
+
+a rule is stored in one form whatever its writing. `*.Example.COM.` and `*.example.com` are one rule. an address of the sixth version written in full and the same address written shortly are one address. a name in another writing becomes the name a lookup uses. a target is read in the same form, so a rule and a target spelled differently still meet.
+
+a rule that would be stored and never match is refused, and the reason is shown. a single label such as `com` is refused, except `localhost`. an address written where a name belongs is refused with the advice to write the address itself or a range. a malformed range is refused. a URL is accepted only in the `url:` form.
+
+a deny rule that matches stops the call, whatever an allow rule says. a rule about a URL is held against each URL a call declares. a rule about a name or an address is held against the host. when several rules match, the most specific kind names the reason.
+
+acedia resolves no name when it decides. a rule about an address is held against an address a call declares, and not against the addresses a name resolves to.
+
 ### what a tool call declares as its target
 
 every tool call is read for the targets it declares, and each of them is held against the scope of the task before the tool runs.

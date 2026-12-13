@@ -2047,3 +2047,62 @@ async fn the_judge_is_named_by_the_operator_kept_with_the_home_and_never_invente
     let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
     assert_eq!(app.judge(), None);
 }
+
+#[tokio::test]
+async fn a_scope_rule_is_stored_in_one_form_or_refused_with_its_reason() {
+    use acedia_core::ScopeDecision;
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    // a rule in upper case is stored in its canonical form.
+    let review = app.workspace.read().task_review(task).unwrap();
+    app.add_scope_rule(review, ScopeDecision::Allow, "*.Example.TEST.")
+        .unwrap();
+    assert!(
+        app.workspace.read().tasks[&task]
+            .scope
+            .contains(&acedia_core::ScopeRule::allow("*.example.test"))
+    );
+    // each kind of rule is stored.
+    for (written, stored) in [
+        ("CIDR:10.1.2.3/8", "cidr:10.0.0.0/8"),
+        ("Fuzzy:Example", "fuzzy:example"),
+        ("fuzzyip:10.0.", "fuzzyip:10.0."),
+        (
+            "URL:https://Example.test/Login",
+            "url:https://example.test/login",
+        ),
+        ("fuzzyurl:/admin", "fuzzyurl:/admin"),
+    ] {
+        // each rule changes the task, so the selection is taken again.
+        let review = app.workspace.read().task_review(task).unwrap();
+        app.add_scope_rule(review, ScopeDecision::Deny, written)
+            .unwrap();
+        assert!(
+            app.workspace.read().tasks[&task]
+                .scope
+                .iter()
+                .any(|rule| rule.pattern == stored),
+            "{written}"
+        );
+    }
+    // a rule that would never match is refused with its reason.
+    let review = app.workspace.read().task_review(task).unwrap();
+    for (written, reason) in [
+        ("com", "a single label"),
+        ("127.1", "an address"),
+        ("cidr:10.0.0.0/33", "not a range"),
+        ("url:/login", "not a URL"),
+        ("fuzzyip:zz", "no part of an address"),
+        ("exa<mple.test", "no part of a name"),
+    ] {
+        let error = app
+            .add_scope_rule(review, ScopeDecision::Allow, written)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{written}: {error}");
+    }
+    // nothing refused was stored: the task keeps its two rules of the fixture
+    // and the six that were accepted.
+    assert_eq!(app.workspace.read().tasks[&task].scope.len(), 8);
+}

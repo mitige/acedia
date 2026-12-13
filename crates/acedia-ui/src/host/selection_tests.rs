@@ -1595,6 +1595,43 @@ fn the_approvals_panel_lists_recent_decisions_and_counts_command_results() {
 }
 
 #[test]
+fn the_task_form_names_why_a_target_rule_was_refused_and_keeps_the_form_of_a_rule() {
+    let mut f = fixture(TaskPhase::Ready);
+    // a single label would match nothing as a host. the form names the rule
+    // and the reason, and keeps what was typed.
+    f.fill_task_form("rule fixture", "com");
+    f.click("task-save");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("the rule \"com\" was refused: is a single label"),
+        "{shown}"
+    );
+    assert!(f.shell.state.ui.task_form.open);
+    // the operator erases the rule and writes another, in another writing.
+    // it is accepted and stored in one form.
+    f.click("task-targets");
+    for _ in 0.."com".len() {
+        f.shell.key(KeyEvent {
+            key: rune::Key::Backspace,
+            mods: Default::default(),
+        });
+    }
+    f.type_field("task-targets", "*.Example.TEST.");
+    f.click("task-save");
+    assert_eq!(f.shell.state.ui.pending_ops.len(), 1);
+    assert!(f.shell.state.poll_step());
+    let created = f.shell.state.ui.selected_task.unwrap();
+    let task = f.app.task(created).unwrap();
+    assert!(
+        task.scope
+            .contains(&acedia_core::ScopeRule::allow("*.example.test"))
+    );
+    assert!(f.shell.state.ui.task_error.is_none());
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();
@@ -1913,7 +1950,12 @@ fn a_refused_task_form_keeps_its_text_and_shows_the_reason() {
     assert!(f.shell.state.ui.pending_ops.is_empty());
     assert!(f.shell.state.ui.task_form.open);
     let notice = f.shell.state.ui.task_form.notice.clone().unwrap();
-    assert!(notice.contains("targets are hosts only"), "{notice}");
+    // the notice names the rule and the reason, and says how to write a URL.
+    assert!(
+        notice.contains("the rule \"https://127.0.0.1/admin\" was refused")
+            && notice.contains("or url:https://host/path for a URL"),
+        "{notice}"
+    );
     assert_eq!(
         f.shell.state.ui.task_form.fields[2].text,
         "https://127.0.0.1/admin"

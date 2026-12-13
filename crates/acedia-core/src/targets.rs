@@ -34,11 +34,16 @@ pub enum TargetKind {
 /// one network target a call declares, in normal form. the host is a name in
 /// lower case, a canonical address or a masked range. the port is zero when
 /// the call declared none. a path, a query and a scheme are never part of it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Target {
     pub kind: TargetKind,
     pub host: String,
     pub port: u16,
+    /// every URL the target was read from, as each was written. a rule about
+    /// a URL is held against each of them. readings of one host and port are
+    /// one target, whatever URLs they came from.
+    #[serde(default)]
+    pub urls: Vec<String>,
 }
 
 impl Target {
@@ -47,7 +52,38 @@ impl Target {
             kind,
             host: host.into(),
             port,
+            urls: Vec::new(),
         }
+    }
+
+    fn key(&self) -> (TargetKind, &str, u16) {
+        (self.kind, self.host.as_str(), self.port)
+    }
+}
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for Target {}
+
+impl PartialOrd for Target {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Target {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+impl std::hash::Hash for Target {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
     }
 }
 
@@ -168,8 +204,9 @@ pub fn extract_targets(tool: &str, input: &serde_json::Value) -> Vec<Target> {
         // read, so a mention in a prompt is not a target.
         "http" | "webfetch" => {
             if let Some(url) = field(input, "url").and_then(serde_json::Value::as_str)
-                && let Some(target) = normalize_target(url)
+                && let Some(mut target) = normalize_target(url)
             {
+                target.urls.push(url.trim().to_owned());
                 list.add(target);
             }
         }
@@ -588,6 +625,13 @@ impl List {
     fn add(&mut self, target: Target) {
         if self.seen.insert(target.clone()) {
             self.targets.push(target);
+        } else if let Some(kept) = self.targets.iter_mut().find(|kept| **kept == target) {
+            // every URL the call writes is kept with the one target.
+            for url in target.urls {
+                if !kept.urls.contains(&url) {
+                    kept.urls.push(url);
+                }
+            }
         }
     }
 
@@ -685,12 +729,15 @@ impl List {
                 let scheme = String::from_utf8_lossy(&b[scheme_start..scheme_end]).into_owned();
                 let authority =
                     String::from_utf8_lossy(&b[authority_start..authority_end]).into_owned();
+                // the URL as it was written, from the original text.
+                let written = String::from_utf8_lossy(&original[start..end]).into_owned();
                 for host in url_hosts(&authority) {
                     // a host that is not a name, such as a variable or a
                     // glob, is what the shell or the client will make of it.
-                    if let Some(target) = normalize_target(&format!("{scheme}{host}"))
+                    if let Some(mut target) = normalize_target(&format!("{scheme}{host}"))
                         && (target.kind != TargetKind::Domain || valid_hostname(&target.host))
                     {
+                        target.urls.push(written.clone());
                         self.add(target);
                     }
                 }
@@ -967,10 +1014,45 @@ pub fn gate_target(
     gated: bool,
 ) -> crate::guard::GateDecision {
     use crate::guard::GateDecision;
-    use crate::model::ScopeDecision;
     if target.kind != TargetKind::Cidr {
-        return crate::guard::evaluate_scope(rules, &target.host, gated);
+        // a rule about a name or an address is held against the host. a rule
+        // about a URL is held against the URL as it was written, when the
+        // call declared one. a deny of either stops the call, and an allow
+        // of either grants it.
+        let by_host = crate::guard::evaluate_scope(rules, &target.host, gated);
+        // a rule about the host decides first when it denies. then the rules
+        // about URLs: one that denies any URL of the call stops it, and one
+        // that allows a URL lets the call through, as an allow of the host
+        // does. a URL no rule about a URL names leaves the decision to the
+        // rules about the host.
+        if by_host == GateDecision::Deny {
+            return GateDecision::Deny;
+        }
+        let mut allowed = by_host == GateDecision::Allow;
+        for url in &target.urls {
+            match crate::guard::evaluate_scope(rules, url, gated) {
+                GateDecision::Deny => return GateDecision::Deny,
+                GateDecision::Allow => allowed = true,
+                GateDecision::Ask => {}
+            }
+        }
+        return match (allowed, gated) {
+            (true, _) | (false, false) => GateDecision::Allow,
+            (false, true) => GateDecision::Ask,
+        };
     }
+    range_gate(rules, target, gated)
+}
+
+/// the decision for a range of addresses: granted only by a rule that covers
+/// the whole of it, and stopped by a deny rule that covers any part of it.
+fn range_gate(
+    rules: &[crate::model::ScopeRule],
+    target: &Target,
+    gated: bool,
+) -> crate::guard::GateDecision {
+    use crate::guard::GateDecision;
+    use crate::model::ScopeDecision;
     let Some(range) = Prefix::parse(&target.host) else {
         return GateDecision::Deny;
     };
@@ -1615,5 +1697,80 @@ mod tests {
             ),
             GateDecision::Deny
         );
+    }
+
+    #[test]
+    fn a_rule_about_a_url_is_held_against_the_url_a_call_declares() {
+        use crate::guard::GateDecision;
+        use crate::model::{ScopeDecision, ScopeRule};
+        let deny = |pattern: &str| ScopeRule::deny(pattern);
+        let allow = |pattern: &str| ScopeRule::allow(pattern);
+        // a command that writes two URLs on one host declares one target that
+        // keeps both URLs as they were written.
+        let targets =
+            scan_command("curl 'https://app.example.com/admin?x=1' https://app.example.com/login");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            targets[0].urls,
+            [
+                "https://app.example.com/admin?x=1",
+                "https://app.example.com/login"
+            ]
+        );
+        let target = &targets[0];
+        // the host is allowed and one path on it is denied. the rule about
+        // the URL stops the call.
+        let rules = [
+            allow("*.example.com"),
+            deny("url:https://app.example.com/admin?x=1"),
+        ];
+        assert_eq!(gate_target(&rules, target, true), GateDecision::Deny);
+        // a part of a URL is denied the same way, whichever URL holds it.
+        let rules = [allow("*.example.com"), deny("fuzzyurl:/log")];
+        assert_eq!(gate_target(&rules, target, true), GateDecision::Deny);
+        let rules = [allow("*.example.com"), deny("fuzzyurl:/nothing")];
+        assert_eq!(gate_target(&rules, target, true), GateDecision::Allow);
+        // a rule about a name is held against the host of the URL.
+        assert_eq!(
+            gate_target(&[deny("fuzzy:example")], target, true),
+            GateDecision::Deny
+        );
+        // a rule about a URL alone grants the call that writes it, and
+        // nothing to another path on the same host.
+        let rules = [allow("url:https://app.example.com/login")];
+        assert_eq!(gate_target(&rules, target, true), GateDecision::Allow);
+        let other = &scan_command("curl https://app.example.com/other")[0];
+        assert_eq!(gate_target(&rules, other, true), GateDecision::Ask);
+        // a target read from an address is held against a rule about a part
+        // of it.
+        let address = &scan_command("curl http://10.0.0.1:8443/x")[0];
+        assert_eq!((address.kind, address.port), (TargetKind::Ip, 8443));
+        assert_eq!(
+            gate_target(&[deny("fuzzyip:10.0.0.")], address, true),
+            GateDecision::Deny
+        );
+        assert_eq!(
+            gate_target(&[allow("fuzzyip:10.0.0.")], address, true),
+            GateDecision::Allow
+        );
+        assert_eq!(address.urls, ["http://10.0.0.1:8443/x"]);
+        // two readings of one host and port through other URLs are one target.
+        // two URLs on one host and port are one target that keeps both.
+        let merged = scan_command("curl https://a.example.com/x https://a.example.com/y?id=2");
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            merged[0].urls,
+            ["https://a.example.com/x", "https://a.example.com/y?id=2"]
+        );
+        // so a rule about the second of them is seen.
+        assert_eq!(
+            gate_target(
+                &[deny("url:https://a.example.com/y?id=2")],
+                &merged[0],
+                true
+            ),
+            GateDecision::Deny
+        );
+        let _ = ScopeDecision::Ask;
     }
 }

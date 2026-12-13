@@ -5,14 +5,11 @@
 use crate::state::{AppState, IntentControl, TaskRequest, UiOp};
 use crate::tokens::{FONT_LABEL, FONT_MONO, Theme};
 use crate::view::{UiHostState, action, body_text, chip, hairline};
-use acedia_core::guard::scope_pattern_valid;
+use acedia_core::guard::scope_pattern;
 use acedia_core::{ScopeRule, TaskReview, TaskTarget};
 use acedia_runtime::NucleiConfig;
 use rune::{El, TextEdit, col, row, text, text_input};
 use std::path::PathBuf;
-
-const HOST_RULE_HINT: &str =
-    "targets are hosts only: example.com, *.example.com, an ip or cidr:network/prefix";
 
 /// an open form and its text fields. nothing here is saved with the layout.
 #[derive(Clone, Default)]
@@ -223,50 +220,50 @@ impl AppState {
 
     /// the task form as a request. every rule is a host pattern the shared
     /// runtime will accept, and the authorization is an explicit yes.
-    pub(crate) fn task_request(&self) -> Result<TaskRequest, &'static str> {
+    pub(crate) fn task_request(&self) -> Result<TaskRequest, String> {
         let form = &self.task_form;
         let title = form.text(0).trim();
         if title.is_empty() {
-            return Err("a task needs a title");
+            return Err("a task needs a title".to_owned());
         }
         if title.chars().count() > 200 {
-            return Err("the title is limited to 200 characters");
+            return Err("the title is limited to 200 characters".to_owned());
         }
         let company = form.text(1).trim();
         if company.is_empty() {
-            return Err("name the company or owner of these targets");
+            return Err("name the company or owner of these targets".to_owned());
         }
         if company.chars().count() > 200 {
-            return Err("the company name is limited to 200 characters");
+            return Err("the company name is limited to 200 characters".to_owned());
         }
         let mut allow = Vec::new();
         for raw in form.text(2).split(['\n', ',', ';']) {
-            let rule = raw.trim().to_lowercase();
+            let rule = raw.trim();
             if rule.is_empty() {
                 continue;
             }
-            if !scope_pattern_valid(&rule) {
-                return Err(HOST_RULE_HINT);
-            }
+            let rule = scope_pattern(rule).map_err(|reason| {
+                format!("the rule \"{}\" was refused: {reason}", rule.to_lowercase())
+            })?;
             if rule == "*" || rule == "cidr:0.0.0.0/0" {
-                return Err("a rule matching every host cannot be created here");
+                return Err("a rule matching every host cannot be created here".to_owned());
             }
             if !allow.contains(&rule) {
                 allow.push(rule);
             }
         }
         if allow.is_empty() {
-            return Err("enter at least one authorized target, one per line");
+            return Err("enter at least one authorized target, one per line".to_owned());
         }
         if allow.len() > 64 {
-            return Err("a task holds at most 64 targets");
+            return Err("a task holds at most 64 targets".to_owned());
         }
         if !self.task_authorized {
-            return Err("confirm that these targets are authorized for this work");
+            return Err("confirm that these targets are authorized for this work".to_owned());
         }
         let objective = form.text(3).trim();
         if objective.chars().count() > 500 {
-            return Err("the objective is limited to 500 characters");
+            return Err("the objective is limited to 500 characters".to_owned());
         }
         // a blank field keeps the bounded default.
         let budget_tokens = parse_budget(form.text(4))?;
@@ -295,7 +292,7 @@ impl AppState {
                 self.task_form.notice = None;
                 self.pending_ops.push(UiOp::CreateTask(request));
             }
-            Err(reason) => self.task_form.notice = Some(reason.into()),
+            Err(reason) => self.task_form.notice = Some(reason),
         }
     }
 
@@ -344,11 +341,17 @@ impl AppState {
         {
             return;
         }
-        let pattern = self.scope_form.form.text(0).trim().to_lowercase();
-        if !scope_pattern_valid(&pattern) {
-            self.scope_form.form.notice = Some(HOST_RULE_HINT.into());
-            return;
-        }
+        // a rule is stored in one form whatever its writing.
+        let pattern = match scope_pattern(self.scope_form.form.text(0)) {
+            Ok(pattern) => pattern,
+            Err(reason) => {
+                self.scope_form.form.notice = Some(format!(
+                    "the rule \"{}\" was refused: {reason}",
+                    self.scope_form.form.text(0).trim().to_lowercase()
+                ));
+                return;
+            }
+        };
         if pattern == "*" || pattern == "cidr:0.0.0.0/0" {
             self.scope_form.form.notice =
                 Some("a rule matching every host cannot be added here".into());
@@ -472,7 +475,7 @@ pub(crate) fn task_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
         (
             "task-targets",
             "authorized targets",
-            "example.com\n*.example.com\n10.0.0.5",
+            "example.com\n*.example.com\n10.0.0.5\ncidr:10.0.0.0/8\nfuzzy:name",
             false,
             2,
         ),
@@ -517,11 +520,9 @@ pub(crate) fn task_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
         ),
         |state| state.task_authorized = !state.task_authorized,
     );
-    if let Some(notice) = notice(form, theme) {
-        content = content.child(notice);
-    }
-    // the controls sit before the explanatory text: in a small panel the
-    // text may scroll away, the buttons must not.
+    // the controls sit before the notice and the explanatory text: a long
+    // notice must never push the buttons out of the window, or an operator
+    // who corrects a refused rule could not save.
     content
         .child(buttons::<S>(
             "task-save",
@@ -530,6 +531,11 @@ pub(crate) fn task_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
             AppState::queue_task,
             theme,
         ))
+        .child(if let Some(notice) = notice(form, theme) {
+            notice
+        } else {
+            col()
+        })
         .child(body_text(
             "the task starts ready with a bounded budget. it makes no request until it is started and the engine runs.",
             theme,

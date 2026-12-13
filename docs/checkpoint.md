@@ -1,8 +1,27 @@
-# checkpoint: the targets a tool call declares
+# checkpoint: the rules of a scope
 
-the working tree is based on `3cebf22`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `1c5df39`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the rules of a scope
+
+**a rule of a scope could name a host, a suffix of a name or a range, and only in one writing.** the reference knows eight kinds of rules, stores each in one form and reads a target in the same form. [acedia's rules](<../crates/acedia-core/src/guard.rs>) now do the same.
+
+- **eight kinds in one pattern.** a host or an address, exactly. `*.example.com`, on a boundary of names. `cidr:network/prefix`. `fuzzy:name`, a part of a name. `fuzzyip:address`, a part of an address. `url:https://host/path`, a URL as it is written. `fuzzyurl:/path`, a part of a URL.
+- **one form on both sides.** `*.Example.COM.` and `*.example.com` are one rule. an address of the sixth version written in full and written shortly are one address. a name in another writing becomes the name a lookup uses. a target is read in the same form, so a rule and a target spelled differently still meet. until now a name in upper case was refused instead.
+- **a rule that would never match is refused, with its reason.** a single label such as `com`, except `localhost`. an address written where a name belongs, with the advice to write the address or a range. a malformed range. a URL outside the `url:` form, with the advice of how to write one. a character that belongs to no name.
+- **what decides.** a deny rule that matches stops the call, whatever an allow rule says. a rule about a URL is held against each URL a call declares, and a rule about a name or an address against the host. when several rules match, the most specific kind names the reason.
+
+**what the tests found.** the form of a task refused `localhost`, a real host of one label, along with `com`. the refusal now makes an exception for it. a bracket-less address of the sixth version was read as a URL with a scheme. and two URLs on one host are one target, so my first version kept only the first URL and a rule about the second could not be seen. a target now keeps every URL it was read from.
+
+**a defect of the desktop was found on the way.** when the form of a task refused a rule, its notice was drawn above the buttons. the window is 760 pixels high, and a long notice pushed the save button below it. an operator who corrected the rule could not save. the buttons now come first and stay in place, and the notice is shorter: it names the rule and the reason, and no longer repeats the list of kinds, which the hint of the field shows.
+
+**one limit.** acedia resolves no name when it decides. a rule about an address is held against an address a call declares, and not against the addresses a name resolves to. the reference resolves a name when it pins a target. the inventory says so.
+
+**what was observed.** [three tests of the rules](<../crates/acedia-core/src/guard.rs>) stored each writing in one form, matched each kind with what it names and what it must leave out, and refused each invalid rule with its reason. [a test of the gate](<../crates/acedia-core/src/targets.rs>) held a rule about a URL against two URLs of one host. [a command test](<../crates/acedia-agent/src/runtime/tests.rs>) saw a denied path stop a command while another path on the same host went on. the storing of a rule and the notice of the form were each covered by a test.
+
+the inventory now counts 15 implemented rows, 90 in progress and 37 planned. [u048](<feature-inventory.md>) is the fifteenth.
 
 ## the targets a tool call declares
 
@@ -463,7 +482,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 510 tests passed with no failures or ignores: 107 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 92 agent, 76 runtime, 87 ui, 18 cli integration and 19 verifier tests. all 504 from the previous checkpoint still passed, with six additions and one strengthened to separate the networks of a range. one test runs the installed nuclei engine and is skipped where none is installed.
+- 516 tests passed with no failures or ignores: 110 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 93 agent, 77 runtime, 88 ui, 18 cli integration and 19 verifier tests. all 510 from the previous checkpoint still passed, with six additions and two brought in line with rules that are stored in one form. one test runs the installed nuclei engine and is skipped where none is installed.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -503,7 +522,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 577 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 610 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 584 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 617 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -527,7 +546,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. none changed: this round altered what a tool call is read for, and nothing that is drawn. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `e8ef101363a15aefa06447737295cbfd8beb948b022f2ee7dc62a7009b9e18dc`. the llm and verifier hashes did not change. the installer repeated the same 510 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the task form scene changed: its hint names two more kinds of rule, and its buttons now come before the notice. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `bb5c1429f41c9594a91fe27a9623d6f8faae6570a5f8d364b7c7eca3fe8b2a6e`. the llm and verifier hashes did not change. the installer repeated the same 516 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the targets a tool call declares
+
+the earlier verification compared the same twelve rune scenes. none had changed. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `e8ef101363a15aefa06447737295cbfd8beb948b022f2ee7dc62a7009b9e18dc`. the installer repeated 510 tests before copying binaries.
 
 ## previous installation: decisions on tool calls and the narrower guard of the planner
 

@@ -234,8 +234,7 @@ impl AppRuntime {
             || allow.is_empty()
             || allow.len() > 64
             || allow.iter().any(|rule| {
-                !acedia_core::guard::scope_pattern_valid(&rule.trim().to_lowercase())
-                    || matches_every_host(rule)
+                acedia_core::guard::scope_pattern(rule).is_err() || matches_every_host(rule)
             })
         {
             return Err(RuntimeError::Message("task creation requires a title and company of at most 200 characters, explicit authorization and 1 to 64 host rules".into()));
@@ -326,13 +325,11 @@ impl AppRuntime {
         decision: ScopeDecision,
         pattern: &str,
     ) -> Result<bool, RuntimeError> {
-        let pattern = pattern.trim().to_lowercase();
-        if !acedia_core::guard::scope_pattern_valid(&pattern) {
-            return Err(RuntimeError::Message(
-                "a scope rule is a host: example.com, *.example.com, an ip or cidr:network/prefix"
-                    .into(),
-            ));
-        }
+        // a rule is stored in one form whatever its writing. a rule that
+        // would never match is refused with its reason.
+        let pattern = acedia_core::guard::scope_pattern(pattern).map_err(|reason| {
+            RuntimeError::Message(format!("the scope rule was refused: {reason}"))
+        })?;
         if decision == ScopeDecision::Allow && matches_every_host(&pattern) {
             return Err(RuntimeError::Message(
                 "a rule matching every host cannot be added here".into(),
