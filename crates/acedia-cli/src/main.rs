@@ -208,6 +208,12 @@ enum LlmCommand {
         #[arg(long)]
         context_window: Option<u64>,
     },
+    #[command(about = "show what each model call sent, by size only")]
+    Context {
+        /// the newest measurements to show
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
     #[command(about = "choose the default standalone provider")]
     Default { id: String },
     #[command(about = "send a completion through llm independently")]
@@ -235,6 +241,13 @@ enum SettingsCommand {
         templates: Option<PathBuf>,
         #[arg(long, conflicts_with_all = ["program", "templates"])]
         clear: bool,
+    },
+    #[command(about = "turn the measurement of model calls on or off")]
+    Telemetry {
+        #[arg(long)]
+        on: bool,
+        #[arg(long)]
+        off: bool,
     },
     #[command(about = "show or set the policy of the profile breakers")]
     Breakers {
@@ -440,6 +453,51 @@ fn save_profile(database: &Database, profile: &Profile) -> Result<()> {
 
 fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
     match command {
+        LlmCommand::Context { limit } => {
+            // the measurements are stored by the application, so it opens.
+            let runtime = open_runtime(&cli)?;
+            let samples = runtime.context_samples(limit as usize)?;
+            let mut totals = acedia_llm::ContextTotals::default();
+            for sample in &samples {
+                totals.add(sample);
+            }
+            println!(
+                "calls {} ({} failed). system {} bytes static and {} bytes naming the task. tools {} bytes. messages {} bytes, of which tool results {} bytes. input {} tokens, output {} tokens. cache read {} tokens ({:.0}% of the prompt), cache written {} tokens",
+                totals.calls,
+                totals.failures,
+                totals.system_static_bytes,
+                totals.system_dynamic_bytes,
+                totals.tools_bytes,
+                totals.messages_bytes,
+                totals.tool_result_bytes,
+                totals.input_tokens,
+                totals.output_tokens,
+                totals.cache_read_tokens,
+                totals.cache_read_ratio() * 100.0,
+                totals.cache_write_tokens,
+            );
+            if !runtime.context_telemetry() {
+                println!("measurement is off. no further call is measured.");
+            }
+            for sample in &samples {
+                println!(
+                    "at {}\t{}\t{}\t{}\tmessages {}\tsystem {}/{}\ttools {}\tlast {}\tin {}\tout {}\tcache {}\t{}",
+                    sample.at,
+                    sample.role,
+                    sample.profile_id,
+                    sample.model,
+                    sample.sizes.message_count,
+                    sample.sizes.system_static_bytes,
+                    sample.sizes.system_dynamic_bytes,
+                    sample.sizes.tools_bytes,
+                    sample.sizes.last_message_bytes,
+                    sample.input_tokens,
+                    sample.output_tokens,
+                    sample.cache_read_tokens,
+                    if sample.success { "ok" } else { "failed" },
+                );
+            }
+        }
         LlmCommand::List => {
             let profiles = load_profiles(&database)?;
             for profile in profiles {
@@ -969,6 +1027,14 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                 ),
                 None => println!("nuclei\tnot configured"),
             }
+            println!(
+                "telemetry\t{}",
+                if runtime.context_telemetry() {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
             let policy = runtime.breaker_policy();
             println!(
                 "breakers\tsoft trip {}\tcooldown {}",
@@ -980,6 +1046,13 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                     .cooldown_secs
                     .map_or("1m, 5m, 30m".to_owned(), |secs| { format!("{secs}s") })
             );
+        }
+        SettingsCommand::Telemetry { on, off } => {
+            if on == off {
+                bail!("pass --on or --off");
+            }
+            runtime.set_context_telemetry(on)?;
+            println!("telemetry\t{}", if on { "on" } else { "off" });
         }
         SettingsCommand::Breakers {
             soft_trip,

@@ -1608,10 +1608,20 @@
       "behavior": "Default-on size-only LLM context composition metrics.",
       "invariants": "Independent of raw recording; stores no prompt/tool/message bodies. Measures static/dynamic system split, tools/messages bytes/counts, last message, tool result subset, cache usage; one insert/call and can be disabled. Optional worker cache-prefix split is byte-identical when off baseline.",
       "integrations": "`ARTEX_CONTEXT_TELEMETRY`, `_BOUNDED_CONTEXT`, `_CACHE_PREFIX`, `_COMPACTION_MEMO`; `/api/llm/context/*`.",
-      "acedia": "crates/acedia-llm/src/pool.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "usage is recorded per call with input, output and cache tokens. the size-only context composition metrics are missing"
+      "acedia": "crates/acedia-llm/src/types.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_llm::pool::tests::a_request_is_measured_by_size_alone",
+        "acedia_llm::pool::tests::every_call_leaves_one_sample_that_holds_no_text",
+        "acedia_llm::pool::tests::a_failover_leaves_one_sample_for_each_profile_tried",
+        "acedia_llm::transport::tests::the_wire_never_carries_the_range_used_to_measure_a_request",
+        "acedia_agent::engine::tests::every_model_call_is_measured_with_its_task_specific_part_split_off",
+        "acedia_runtime::tests::desk::model_calls_are_stored_by_size_and_the_measurement_can_be_turned_off",
+        "cli_shows_what_each_model_call_sent_by_size_and_can_stop_measuring",
+        "acedia_ui::host::selection_tests::the_models_panel_shows_how_large_a_call_to_each_profile_was"
+      ],
+      "remaining": null,
+      "note": "acedia measures a request as the pool sends it. its system message ends with a code-owned tail after the part that names the task, so the split is a range in the middle of the message and not a single boundary. one row is stored for each call to a provider, a failed one included, in the application database with a history of 2000 rows. the measurement is on by default and adds nothing to what a provider receives"
     },
     {
       "id": "U103",

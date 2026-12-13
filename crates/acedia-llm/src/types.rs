@@ -235,6 +235,11 @@ pub struct CompletionRequest {
     pub response_format: Option<serde_json::Value>,
     #[serde(default)]
     pub cache_affinity: Option<String>,
+    /// the byte range of the task-specific part inside the system message.
+    /// what lies before it and after it is the same for every task. the
+    /// range is used to measure a request, and is never sent to a provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_span: Option<(usize, usize)>,
 }
 
 impl CompletionRequest {
@@ -247,8 +252,88 @@ impl CompletionRequest {
             temperature: None,
             response_format: None,
             cache_affinity: None,
+            dynamic_span: None,
         }
     }
+}
+
+/// the sizes of a request as it leaves for a provider. only sizes are
+/// kept: no prompt, tool or message text is ever stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextSizes {
+    pub tool_count: u64,
+    pub message_count: u64,
+    /// the bytes of the system message that are the same for every task.
+    pub system_static_bytes: u64,
+    /// the bytes of the system message that name this task.
+    pub system_dynamic_bytes: u64,
+    /// the serialized size of the tool definitions.
+    pub tools_bytes: u64,
+    pub messages_user_bytes: u64,
+    pub messages_assistant_bytes: u64,
+    /// the serialized size of every message of another role.
+    pub messages_other_bytes: u64,
+    /// the serialized size of the tool results inside the messages.
+    pub tool_result_bytes: u64,
+    /// the serialized size of the last message.
+    pub last_message_bytes: u64,
+}
+
+/// measures a request. a message is measured by its serialized size. the
+/// system message is split into a static and a dynamic part when the request
+/// says where the dynamic part lies, and counted as static otherwise.
+pub fn measure_context(request: &CompletionRequest) -> ContextSizes {
+    let mut sizes = ContextSizes {
+        tool_count: request.tools.len() as u64,
+        ..ContextSizes::default()
+    };
+    if !request.tools.is_empty() {
+        sizes.tools_bytes =
+            serde_json::to_string(&request.tools).map_or(0, |json| json.len() as u64);
+    }
+    sizes.message_count = request.messages.len() as u64;
+    for (index, message) in request.messages.iter().enumerate() {
+        let bytes = serde_json::to_string(message).map_or(0, |json| json.len() as u64);
+        match message.role {
+            Role::User => sizes.messages_user_bytes += bytes,
+            Role::Assistant => sizes.messages_assistant_bytes += bytes,
+            _ => sizes.messages_other_bytes += bytes,
+        }
+        if index + 1 == request.messages.len() {
+            sizes.last_message_bytes = bytes;
+        }
+        if message.role == Role::Tool {
+            sizes.tool_result_bytes += bytes;
+        }
+        if message.role == Role::System {
+            let total = message.content.trim().len() as u64;
+            sizes.system_dynamic_bytes = request
+                .dynamic_span
+                .and_then(|(start, end)| message.content.get(start..end))
+                .map_or(0, |part| part.trim().len() as u64);
+            sizes.system_static_bytes = total.saturating_sub(sizes.system_dynamic_bytes);
+        }
+    }
+    sizes
+}
+
+/// one measurement of one call to a provider, with the usage the provider
+/// reported. it is written for a failed call too, with no usage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextSample {
+    pub at: i64,
+    pub chain_id: String,
+    pub task_id: Option<uuid::Uuid>,
+    pub role: String,
+    pub profile_id: String,
+    pub model: String,
+    #[serde(flatten)]
+    pub sizes: ContextSizes,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub success: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

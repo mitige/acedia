@@ -51,6 +51,24 @@ a request that is malformed is returned as it is, because it would fail the same
 
 acedia has no streaming completion. when one is added, a request that has already delivered output must not be sent to another profile.
 
+### what each call to a model sent
+
+every call to a model is measured by size. nothing of the prompt, the tools or the messages is kept: only their sizes and counts, with the tokens the provider reported. a call that failed is measured too.
+
+the measurement is on by default and changes nothing in what a provider receives. turn it off with `acedia settings telemetry --off`. the choice is stored with the application home and shown by `acedia settings show`.
+
+`acedia llm context` shows the newest measurements:
+
+```sh
+acedia --home /path/to/copy llm context --limit 20
+```
+
+the first line gives the totals: the static and the task-specific bytes of the system message, the bytes of the tool definitions, the bytes of the messages and of the tool results among them, the tokens read and written, and the share of the prompt that the provider read from its cache. each further line is one call.
+
+the models panel shows the mean size of one call to each profile and the share read from the cache. the application keeps at most 2000 measurements and drops the oldest first.
+
+the reference application splits the system message at one boundary. acedia appends a rule to every system message that no task can edit away, so it measures the part that names the task as a range inside the message.
+
 ## creating a task with its targets
 
 **new task** opens the [task form](<../results/ui_snapshots/taskform.png>) in the tasks panel. enter a title, the company or owner of the targets, and one authorized host per line. a rule is a host: `example.com`, `*.example.com`, an ip address or `cidr:network/prefix`. urls, ports, credentials and paths are refused because a scope rule is compared with a bare host. a rule that matches every host is refused in the form.

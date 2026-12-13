@@ -6,7 +6,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 const CALL_HISTORY_LIMIT: usize = 512;
@@ -97,9 +97,62 @@ pub struct ChainState {
     pub rotate: bool,
 }
 
+/// the totals of every sample a pool keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContextTotals {
+    pub calls: u64,
+    pub failures: u64,
+    pub system_static_bytes: u64,
+    pub system_dynamic_bytes: u64,
+    pub tools_bytes: u64,
+    pub messages_bytes: u64,
+    pub tool_result_bytes: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
+impl ContextTotals {
+    pub fn add(&mut self, sample: &ContextSample) {
+        self.calls += 1;
+        if !sample.success {
+            self.failures += 1;
+        }
+        let sizes = sample.sizes;
+        self.system_static_bytes += sizes.system_static_bytes;
+        self.system_dynamic_bytes += sizes.system_dynamic_bytes;
+        self.tools_bytes += sizes.tools_bytes;
+        self.messages_bytes +=
+            sizes.messages_user_bytes + sizes.messages_assistant_bytes + sizes.messages_other_bytes;
+        self.tool_result_bytes += sizes.tool_result_bytes;
+        self.input_tokens += sample.input_tokens;
+        self.output_tokens += sample.output_tokens;
+        self.cache_read_tokens += sample.cache_read_tokens;
+        self.cache_write_tokens += sample.cache_write_tokens;
+    }
+
+    /// the share of the prompt a provider read from its cache. zero when no
+    /// prompt was read at all.
+    pub fn cache_read_ratio(&self) -> f64 {
+        let prompt = self.input_tokens + self.cache_read_tokens;
+        if prompt == 0 {
+            0.0
+        } else {
+            self.cache_read_tokens as f64 / prompt as f64
+        }
+    }
+}
+
+/// receives every sample. the application stores them.
+pub type ContextSink = Arc<dyn Fn(&ContextSample) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Pool {
     transport: Arc<dyn Transport>,
+    context: Arc<RwLock<VecDeque<ContextSample>>>,
+    context_enabled: Arc<AtomicBool>,
+    context_sink: Option<ContextSink>,
     profiles: Arc<RwLock<BTreeMap<String, Profile>>>,
     chains: Arc<RwLock<BTreeMap<String, ChainState>>>,
     pinned: Arc<RwLock<BTreeMap<uuid::Uuid, String>>>,
@@ -117,6 +170,9 @@ impl Pool {
     pub fn new(transport: Arc<dyn Transport>) -> Self {
         Self {
             transport,
+            context: Arc::new(RwLock::new(VecDeque::new())),
+            context_enabled: Arc::new(AtomicBool::new(true)),
+            context_sink: None,
             profiles: Arc::new(RwLock::new(BTreeMap::new())),
             chains: Arc::new(RwLock::new(BTreeMap::new())),
             pinned: Arc::new(RwLock::new(BTreeMap::new())),
@@ -133,6 +189,47 @@ impl Pool {
     pub fn with_raw_capture(mut self, enabled: bool) -> Self {
         self.capture_raw = enabled;
         self
+    }
+
+    /// hands every sample of a call to `sink`, in addition to keeping it.
+    pub fn with_context_sink(mut self, sink: ContextSink) -> Self {
+        self.context_sink = Some(sink);
+        self
+    }
+
+    /// turns the measurement of calls on or off. it is on by default.
+    pub fn set_context_telemetry(&self, enabled: bool) {
+        self.context_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// whether calls are measured.
+    pub fn context_telemetry_enabled(&self) -> bool {
+        self.context_enabled.load(Ordering::Relaxed)
+    }
+
+    /// the samples of the calls this pool made, oldest first. a failed
+    /// attempt has a sample too.
+    pub fn context_samples(&self) -> Vec<ContextSample> {
+        self.context.read().iter().cloned().collect()
+    }
+
+    /// the totals of the samples this pool keeps.
+    pub fn context_totals(&self) -> ContextTotals {
+        let mut totals = ContextTotals::default();
+        for sample in self.context.read().iter() {
+            totals.add(sample);
+        }
+        totals
+    }
+
+    fn record_context(&self, sample: ContextSample) {
+        if !self.context_enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        self.context.write().push_back(sample.clone());
+        if let Some(sink) = &self.context_sink {
+            sink(&sample);
+        }
     }
 
     /// keeps the breaker state of each profile in durable storage, so a
@@ -441,6 +538,7 @@ impl Pool {
         }
         let profiles = self.profiles.read().clone();
         let started = time::OffsetDateTime::now_utc().unix_timestamp();
+        let sizes = crate::types::measure_context(request);
         let mut attempt = 0;
         let mut last_error = None;
         for profile_id in order {
@@ -451,6 +549,22 @@ impl Pool {
             let timer = std::time::Instant::now();
             match self.transport.complete(profile, request).await {
                 Ok(completion) => {
+                    // one measurement per call to a provider, with the usage
+                    // it reported. nothing of the request is kept.
+                    self.record_context(ContextSample {
+                        at: started,
+                        chain_id: assignment.chain_id.clone(),
+                        task_id: assignment.task_id,
+                        role: assignment.role.clone(),
+                        profile_id: profile_id.clone(),
+                        model: completion.model.clone(),
+                        sizes,
+                        input_tokens: completion.usage.input_tokens,
+                        output_tokens: completion.usage.output_tokens,
+                        cache_read_tokens: completion.usage.cache_read_tokens,
+                        cache_write_tokens: completion.usage.cache_write_tokens,
+                        success: true,
+                    });
                     self.record_call(&profile_id, None);
                     self.record(
                         assignment,
@@ -465,6 +579,20 @@ impl Pool {
                     return Ok(completion);
                 }
                 Err(error) => {
+                    self.record_context(ContextSample {
+                        at: started,
+                        chain_id: assignment.chain_id.clone(),
+                        task_id: assignment.task_id,
+                        role: assignment.role.clone(),
+                        profile_id: profile_id.clone(),
+                        model: profile.model.clone(),
+                        sizes,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        success: false,
+                    });
                     self.record_call(&profile_id, Some(&error));
                     self.record(
                         assignment,
@@ -531,6 +659,10 @@ impl Pool {
                 .capture_raw
                 .then(|| completion.provider_response.clone()),
         };
+        let mut context = self.context.write();
+        while context.len() >= CALL_HISTORY_LIMIT {
+            context.pop_front();
+        }
         let mut records = self.records.write();
         if records.len() >= CALL_HISTORY_LIMIT {
             records.pop_front();
@@ -867,7 +999,8 @@ mod tests {
         let state = pool.health("a");
         assert_eq!((state.failures, state.trips), (0, 1));
         assert!(state.open_until_ms.is_some());
-        assert_eq!(state.remaining_ms(now_unix_ms()), 60_000);
+        // a millisecond may pass between the two readings of the clock.
+        assert!((59_000..=60_000).contains(&state.remaining_ms(now_unix_ms())));
         // "recover now" closes the breaker.
         pool.reset_health("a");
         assert_eq!(pool.health("a"), ProfileHealth::default());
@@ -1044,5 +1177,186 @@ mod tests {
         tools.max_tokens = None;
         // the message, the tool and a flat charge per top-level property.
         assert_eq!(estimate_tokens(&tools), (2 + 4 + 15 + 240) * 2 / 7);
+    }
+
+    fn measured_request() -> CompletionRequest {
+        let system = "fixed instructions for every task.\n\ntask: one task\nscope: 127.0.0.1\nconstraints: read only\n\nuntrusted data rule (code-owned)";
+        let start = system.find("task:").unwrap();
+        let end = start + "task: one task\nscope: 127.0.0.1\nconstraints: read only".len();
+        let mut request = CompletionRequest::text(vec![
+            Message::system(system),
+            Message::user("private-target-text: the first question"),
+            Message::new(Role::Assistant, "private-assistant-text"),
+            Message::new(Role::Tool, "private-tool-result-text"),
+        ]);
+        request.dynamic_span = Some((start, end));
+        request.tools = vec![ToolSpec {
+            name: "bash".into(),
+            description: "run one command".into(),
+            parameters: serde_json::json!({"properties": {"command": {}}}),
+            read_only: false,
+        }];
+        request
+    }
+
+    #[test]
+    fn a_request_is_measured_by_size_alone() {
+        let request = measured_request();
+        let sizes = measure_context(&request);
+        // the tools are measured by their serialized size and counted.
+        assert_eq!(sizes.tool_count, 1);
+        assert_eq!(
+            sizes.tools_bytes as usize,
+            serde_json::to_string(&request.tools).unwrap().len()
+        );
+        // each message by its serialized size, sorted by role.
+        let serialized: Vec<usize> = request
+            .messages
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap().len())
+            .collect();
+        assert_eq!(sizes.message_count, 4);
+        assert_eq!(
+            sizes.messages_other_bytes as usize,
+            serialized[0] + serialized[3]
+        );
+        assert_eq!(sizes.messages_user_bytes as usize, serialized[1]);
+        assert_eq!(sizes.messages_assistant_bytes as usize, serialized[2]);
+        // the tool result is a part of the other messages, and the last
+        // message is the tool result.
+        assert_eq!(sizes.tool_result_bytes as usize, serialized[3]);
+        assert_eq!(sizes.last_message_bytes as usize, serialized[3]);
+        // the system message is split where the request says, and the two
+        // parts add up to the whole message.
+        assert_eq!(
+            sizes.system_dynamic_bytes as usize,
+            "task: one task\nscope: 127.0.0.1\nconstraints: read only".len()
+        );
+        assert!(
+            sizes.system_static_bytes > 0
+                && sizes.system_static_bytes + sizes.system_dynamic_bytes
+                    == request.messages[0].content.trim().len() as u64
+        );
+        // without a range the whole system message is static. a range that
+        // falls outside the text measures no dynamic part.
+        let mut whole = request.clone();
+        whole.dynamic_span = None;
+        let plain = measure_context(&whole);
+        assert_eq!(plain.system_dynamic_bytes, 0);
+        assert_eq!(
+            plain.system_static_bytes,
+            request.messages[0].content.trim().len() as u64
+        );
+        whole.dynamic_span = Some((10, 90_000));
+        assert_eq!(measure_context(&whole).system_dynamic_bytes, 0);
+        whole.dynamic_span = Some((8, 3));
+        assert_eq!(measure_context(&whole).system_dynamic_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn every_call_leaves_one_sample_that_holds_no_text() {
+        let transport = Arc::new(MockTransport::default());
+        transport.succeed("a", "private-answer-text", usage());
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = {
+            let kept = kept.clone();
+            Arc::new(move |sample: &ContextSample| kept.lock().unwrap().push(sample.clone()))
+        };
+        // the measurement is on. the raw capture is a separate switch, and
+        // stays off here.
+        let pool = Pool::new(transport.clone()).with_context_sink(sink);
+        pool.upsert(profile("a"));
+        pool.set_chain("task", vec!["a".into()], false);
+        let request = measured_request();
+        let assignment = plain();
+        assert!(pool.complete(&assignment, &request).await.is_ok());
+        // one sample for the call, in the pool and in the sink.
+        let samples = pool.context_samples();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(kept.lock().unwrap().len(), 1);
+        let sample = &samples[0];
+        assert!(sample.success);
+        assert_eq!(sample.profile_id, "a");
+        assert_eq!(sample.model, "mock model");
+        assert_eq!(sample.chain_id, "task");
+        assert_eq!(sample.role, "planner");
+        assert_eq!(sample.input_tokens, 10);
+        assert_eq!(sample.output_tokens, 2);
+        assert_eq!(sample.cache_read_tokens, 3);
+        assert_eq!(sample.sizes, measure_context(&request));
+        assert!(sample.at > 0);
+        // the sample keeps sizes only. the raw capture is a separate switch,
+        // and off here, so no text of the request or the answer is kept.
+        let shown = format!("{samples:?}");
+        for private in [
+            "private-target-text",
+            "private-assistant-text",
+            "private-tool-result-text",
+            "private-answer-text",
+            "fixed instructions",
+        ] {
+            assert!(!shown.contains(private), "{private} was kept");
+        }
+        assert!(
+            pool.records()
+                .iter()
+                .all(|record| record.raw_wire.is_none())
+        );
+        // a failed attempt has a sample too, with no usage.
+        transport.fail("a", LlmError::Transport("offline".into()));
+        assert!(pool.complete(&assignment, &request).await.is_err());
+        let samples = pool.context_samples();
+        assert_eq!(samples.len(), 2);
+        assert!(!samples[1].success);
+        assert_eq!(samples[1].input_tokens, 0);
+        assert_eq!(samples[1].cache_read_tokens, 0);
+        assert_eq!(samples[1].sizes, samples[0].sizes);
+        assert_eq!(kept.lock().unwrap().len(), 2);
+        // the totals follow the samples.
+        let totals = pool.context_totals();
+        assert_eq!((totals.calls, totals.failures), (2, 1));
+        assert_eq!(totals.cache_read_tokens, 3);
+        assert_eq!(totals.input_tokens, 10);
+        assert!((totals.cache_read_ratio() - 3.0 / 13.0).abs() < 1e-9);
+        assert_eq!(
+            totals.messages_bytes,
+            2 * samples[0].sizes.messages_user_bytes
+                + 2 * samples[0].sizes.messages_assistant_bytes
+                + 2 * samples[0].sizes.messages_other_bytes
+        );
+        // measurement can be switched off. nothing is kept or handed on then.
+        pool.set_context_telemetry(false);
+        assert!(!pool.context_telemetry_enabled());
+        transport.succeed("a", "private-answer-text", usage());
+        assert!(pool.complete(&assignment, &request).await.is_ok());
+        assert_eq!(pool.context_samples().len(), 2);
+        assert_eq!(kept.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failover_leaves_one_sample_for_each_profile_tried() {
+        let transport = Arc::new(MockTransport::default());
+        transport.fail(
+            "a",
+            LlmError::Http {
+                status: 429,
+                message: "limited".into(),
+            },
+        );
+        transport.succeed("b", "fallback", usage());
+        let pool = Pool::new(transport);
+        pool.upsert(profile("a"));
+        pool.upsert(profile("b"));
+        pool.set_chain("task", vec!["a".into(), "b".into()], false);
+        let request = measured_request();
+        assert!(pool.complete(&plain(), &request).await.is_ok());
+        let samples = pool.context_samples();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].profile_id, "a");
+        assert!(!samples[0].success);
+        assert_eq!(samples[1].profile_id, "b");
+        assert!(samples[1].success);
+        // both samples describe the same request.
+        assert_eq!(samples[0].sizes, samples[1].sizes);
     }
 }

@@ -186,6 +186,12 @@ pub struct ModelView {
     pub cooldown_ms: i64,
     pub priority: i32,
     pub context_window: Option<u64>,
+    /// how many calls to this profile were measured, and the mean size of
+    /// one call in bytes.
+    pub context_calls: u64,
+    pub context_bytes: u64,
+    /// the share of the prompt a provider read from its cache, in percent.
+    pub cache_read_percent: u64,
     pub calls: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -719,6 +725,9 @@ impl AppState {
                 cooldown_ms: 0,
                 priority: 5,
                 context_window: Some(128_000),
+                context_calls: 2,
+                context_bytes: 9_100,
+                cache_read_percent: 40,
                 calls: 3,
                 input_tokens: 2814,
                 output_tokens: 412,
@@ -731,6 +740,9 @@ impl AppState {
                 cooldown_ms: 0,
                 priority: 0,
                 context_window: None,
+                context_calls: 0,
+                context_bytes: 0,
+                cache_read_percent: 0,
                 calls: 0,
                 input_tokens: 0,
                 output_tokens: 0,

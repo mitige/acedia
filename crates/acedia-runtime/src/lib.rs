@@ -124,6 +124,9 @@ impl From<acedia_agent::EngineError> for RuntimeError {
 /// the stored policy of the profile breakers. `soft_trip` is the number of
 /// transient failures in a row that open a breaker: zero selects the default
 /// of three, and -1 means only deterministic failures open it.
+/// how many measurements of model calls are kept.
+const CONTEXT_HISTORY: usize = 2000;
+
 /// `cooldown_secs` replaces the cooling-off ladder with one fixed window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BreakerSetting {
@@ -255,11 +258,42 @@ impl AppRuntime {
                 let _ = database.put_json("llm_health", id, &serde_json::Value::Null);
             })
         };
-        let pool = Pool::new(transport).with_health_persistence(persist, forget);
+        // every model call is measured by size alone: no prompt, tool or
+        // message text is kept. the rows are stored with a bounded history.
+        let measured: acedia_llm::ContextSink = {
+            let database = database.clone();
+            let since_prune = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            Arc::new(move |sample: &acedia_llm::ContextSample| {
+                // a measurement never disrupts the call it measures.
+                let key = format!("{:013}-{}", sample.at, Id::new_v4());
+                if let Ok(document) = serde_json::to_value(sample) {
+                    let _ = database.put_json("llm_context", &key, &document);
+                }
+                if since_prune
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .is_multiple_of(256)
+                    && let Ok(rows) = database.list_json("llm_context")
+                {
+                    for (key, _) in rows.iter().take(rows.len().saturating_sub(CONTEXT_HISTORY)) {
+                        let _ = database.remove_json("llm_context", key);
+                    }
+                }
+            })
+        };
+        let pool = Pool::new(transport)
+            .with_health_persistence(persist, forget)
+            .with_context_sink(measured);
         for (id, document) in database.list_json("llm_health")? {
             if let Ok(state) = serde_json::from_value::<acedia_llm::ProfileHealth>(document) {
                 pool.restore_health(&id, state);
             }
+        }
+        if database
+            .get_json("settings", "context_telemetry")?
+            .and_then(|value| value.as_bool())
+            == Some(false)
+        {
+            pool.set_context_telemetry(false);
         }
         if let Some(document) = database.get_json("settings", "breaker_policy")?
             && let Some(setting) = BreakerSetting::from_document(document)
@@ -964,6 +998,42 @@ impl AppRuntime {
             &serde_json::json!({"backend": choice.label()}),
         )?;
         Ok(())
+    }
+
+    /// whether model calls are measured by size. the default is on.
+    pub fn context_telemetry(&self) -> bool {
+        self.pool.context_telemetry_enabled()
+    }
+
+    /// turns the measurement of model calls on or off. it is stored with an
+    /// audit row and applies after a restart.
+    pub fn set_context_telemetry(&self, enabled: bool) -> Result<(), RuntimeError> {
+        self.database
+            .put_json("settings", "context_telemetry", &serde_json::json!(enabled))?;
+        self.pool.set_context_telemetry(enabled);
+        self.database.audit(
+            "operator",
+            "context_telemetry_set",
+            &serde_json::json!({"enabled": enabled}),
+        )?;
+        Ok(())
+    }
+
+    /// the newest measurements of model calls, at most `limit` of them. a
+    /// measurement holds sizes and token counts only.
+    pub fn context_samples(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<acedia_llm::ContextSample>, RuntimeError> {
+        let mut rows = self.database.list_json("llm_context")?;
+        rows.reverse();
+        rows.into_iter()
+            .take(limit)
+            .map(|(_, document)| {
+                serde_json::from_value(document)
+                    .map_err(|error| RuntimeError::Message(error.to_string()))
+            })
+            .collect()
     }
 
     /// the stored policy of the profile breakers.

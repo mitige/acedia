@@ -913,3 +913,95 @@ fn cli_searches_assets_with_an_expression() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("unknown asset type"));
 }
+
+#[test]
+fn cli_shows_what_each_model_call_sent_by_size_and_can_stop_measuring() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let settings = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"settings"), args].concat(), success)
+    };
+    // measurement is on by default, and nothing was measured yet.
+    assert!(settings(&["show"], true).contains("telemetry\ton"));
+    let shown = run(&["llm", "context"], true);
+    assert!(shown.starts_with("calls 0 (0 failed)."), "{shown}");
+    // two calls were measured: one that succeeded and one that failed.
+    {
+        let database = acedia_core::Database::open(home.join("acedia.db")).unwrap();
+        let mut sample = serde_json::json!({
+            "at": 1700000000, "chain_id": "task", "task_id": null, "role": "planner",
+            "profile_id": "lore", "model": "fixture model",
+            "tool_count": 2, "message_count": 3, "system_static_bytes": 400,
+            "system_dynamic_bytes": 100, "tools_bytes": 200,
+            "messages_user_bytes": 300, "messages_assistant_bytes": 50,
+            "messages_other_bytes": 20, "tool_result_bytes": 0,
+            "last_message_bytes": 300, "input_tokens": 100, "output_tokens": 10,
+            "cache_read_tokens": 300, "cache_write_tokens": 0, "success": true
+        });
+        database
+            .put_json(
+                "llm_context",
+                "0000001700000-00000000000000000000000000000000",
+                &sample,
+            )
+            .unwrap();
+        sample["at"] = serde_json::json!(1700000001);
+        sample["success"] = serde_json::json!(false);
+        sample["input_tokens"] = serde_json::json!(0);
+        sample["cache_read_tokens"] = serde_json::json!(0);
+        database
+            .put_json(
+                "llm_context",
+                "0000001700001-00000000000000000000000000000000",
+                &sample,
+            )
+            .unwrap();
+    }
+    let shown = run(&["llm", "context"], true);
+    assert!(
+        shown.starts_with(
+            "calls 2 (1 failed). system 800 bytes static and 200 bytes naming the task. tools 400 bytes. messages 740 bytes, of which tool results 0 bytes. input 100 tokens, output 20 tokens. cache read 300 tokens (75% of the prompt), cache written 0 tokens"
+        ),
+        "{shown}"
+    );
+    // the newest row comes first, and a row holds no text.
+    let rows: Vec<&str> = shown.lines().skip(1).collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].starts_with("at 1700000001\tplanner\tlore\tfixture model\tmessages 3\tsystem 400/100\ttools 200\tlast 300\tin 0\tout 10\tcache 0\tfailed"), "{rows:?}");
+    assert!(
+        rows[1].ends_with("in 100\tout 10\tcache 300\tok"),
+        "{rows:?}"
+    );
+    assert!(
+        run(&["llm", "context", "--limit", "1"], true)
+            .lines()
+            .count()
+            == 2
+    );
+    // measurement can be switched off, and the choice is shown and kept.
+    settings(&["telemetry", "--off"], true);
+    assert!(settings(&["show"], true).contains("telemetry\toff"));
+    assert!(run(&["llm", "context"], true).contains("measurement is off"));
+    settings(&["telemetry", "--on"], true);
+    assert!(settings(&["show"], true).contains("telemetry\ton"));
+    settings(&["telemetry"], false);
+    settings(&["telemetry", "--on", "--off"], false);
+}

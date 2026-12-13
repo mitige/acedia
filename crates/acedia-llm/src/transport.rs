@@ -743,6 +743,34 @@ mod tests {
     use crate::Pool;
 
     #[test]
+    fn the_wire_never_carries_the_range_used_to_measure_a_request() {
+        let mut request = CompletionRequest::text(vec![
+            Message::system("fixed\n\ntask: one\n\nrule"),
+            Message::user("hello"),
+        ]);
+        request.tools = vec![ToolSpec {
+            name: "bash".into(),
+            description: "run one command".into(),
+            parameters: serde_json::json!({"properties": {"command": {}}}),
+            read_only: false,
+        }];
+        request.dynamic_span = Some((7, 15));
+        for body in [
+            openai_chat_body("m", &request),
+            anthropic_body("m", &request),
+            responses_body("m", &request),
+            ollama_body("m", &request),
+        ] {
+            let text = body.to_string();
+            assert!(!text.contains("dynamic_span"), "{text}");
+            // the system message itself is sent whole.
+            assert!(text.contains("fixed"), "{text}");
+            assert!(text.contains("task: one"), "{text}");
+            assert!(text.contains("rule"), "{text}");
+        }
+    }
+
+    #[test]
     fn openai_tool_calls_and_cache_usage_decode() {
         let completion = decode_openai(json!({
             "model": "m", "choices": [{"message": {"content": "done", "tool_calls": [{

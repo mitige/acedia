@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::prompts::{
-    CHAT_TOOLS, main_agent_system, planner_system, worker_system, wrap_up_system,
+    CHAT_TOOLS, SystemPrompt, main_agent_system, planner_system, worker_system, wrap_up_system,
 };
 use crate::runtime::graph;
 use crate::runtime::{ToolContext, ToolError, ToolRuntime};
@@ -259,7 +259,7 @@ impl AgentEngine {
     async fn tool_loop(
         &self,
         ctx: &ToolContext,
-        system: String,
+        system: SystemPrompt,
         user: String,
         tools: Vec<ToolSpec>,
         max_turns: u64,
@@ -273,7 +273,7 @@ impl AgentEngine {
             role: ctx.role.label().to_owned(),
             rotate: ctx.role == crate::tools::AgentRole::Worker,
         };
-        let mut messages = vec![Message::system(system), Message::user(user)];
+        let mut messages = vec![Message::system(system.text), Message::user(user)];
         let deadline = std::time::Instant::now() + self.runtime.limits.worker_timeout;
         let mut outcome = LoopOutcome::default();
         let turns = if max_turns == 0 {
@@ -287,6 +287,9 @@ impl AgentEngine {
             }
             let mut request = CompletionRequest::text(messages.clone());
             request.tools = tools.clone();
+            // the range of the task-specific part of the system message. it
+            // lets the call be measured and is never sent to a provider.
+            request.dynamic_span = Some(system.dynamic);
             let completion = match tokio::time::timeout(
                 deadline.saturating_duration_since(std::time::Instant::now()),
                 self.pool.complete(&assignment, &request),
@@ -2083,5 +2086,83 @@ mod tests {
         let requests = transport.requests("lore");
         let last = format!("{:?}", requests.last().unwrap().messages);
         assert!(!last.contains("status route answers"), "{last}");
+    }
+
+    #[tokio::test]
+    async fn every_model_call_is_measured_with_its_task_specific_part_split_off() {
+        let transport = Arc::new(MockTransport::default());
+        transport.succeed("lore", "nothing more to plan", usage(40, 6));
+        let (engine, task_id, intent) = engine(Arc::clone(&transport));
+        // with no direction ready, a planner round calls the model.
+        engine
+            .workspace
+            .write()
+            .nodes
+            .get_mut(&intent)
+            .unwrap()
+            .status = NodeStatus::Done;
+        engine.run_planner_round(task_id).await.unwrap();
+        // a new direction is then claimed by a worker, which calls the model.
+        let next = {
+            let mut workspace = engine.workspace.write();
+            workspace
+                .insert_node(ExplorationNode::new(
+                    task_id,
+                    NodeKind::Intent,
+                    "read the fixture again",
+                    "record one fact",
+                ))
+                .unwrap()
+        };
+        transport.succeed("lore", "the local response answered", usage(30, 5));
+        let _ = engine.advance(task_id).await.unwrap();
+        assert_eq!(
+            engine.workspace.read().nodes[&next].status,
+            NodeStatus::Done
+        );
+        let samples = engine.runtime.pool.context_samples();
+        assert!(!samples.is_empty());
+        let planner = samples
+            .iter()
+            .find(|sample| sample.role == "planner")
+            .unwrap();
+        let worker = samples
+            .iter()
+            .find(|sample| sample.role == "worker")
+            .unwrap();
+        for sample in [planner, worker] {
+            // the fixed part of the system message and the part that names
+            // the task are told apart.
+            assert!(sample.sizes.system_static_bytes > 0, "{sample:?}");
+            assert!(sample.sizes.system_dynamic_bytes > 0, "{sample:?}");
+            assert!(sample.sizes.tools_bytes > 0);
+            assert!(sample.sizes.message_count >= 2);
+            assert!(sample.sizes.messages_user_bytes > 0);
+            assert_eq!(sample.cache_read_tokens, 0);
+        }
+        // the usage the provider reported is kept with each sample.
+        assert_eq!(planner.input_tokens, 40);
+        assert_eq!(worker.input_tokens, 30);
+        assert_eq!(worker.output_tokens, 5);
+        // the planner's prompt names the title of the task, so its dynamic
+        // part is longer than the worker's, which names only its scope.
+        assert!(
+            planner.sizes.system_dynamic_bytes > worker.sizes.system_dynamic_bytes,
+            "{planner:?} {worker:?}"
+        );
+        // the sample keeps no text of the prompt.
+        let shown = format!("{samples:?}");
+        assert!(!shown.contains("planning round"));
+        assert!(!shown.contains("intent context"));
+        assert!(!shown.contains("local tool loop"));
+        // what the provider received carries the whole system message and
+        // nothing about the range used to measure it.
+        let received = transport.requests("lore");
+        assert_eq!(received.len(), samples.len());
+        assert!(
+            received
+                .iter()
+                .all(|request| request.messages[0].content.contains("untrusted"))
+        );
     }
 }

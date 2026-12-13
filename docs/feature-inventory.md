@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 7 are `implemented` (u047, u055, u076, u083, u099, u123 and u126), 98 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 8 are `implemented` (u047, u055, u076, u083, u099, u102, u123 and u126), 97 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ of 142 source-backed rows, 7 are `implemented` (u047, u055, u076, u083, u099, u1
 | U099 | `llmpool/pool.go`, `llmpool/health.go`, `db/llmhealth.go` | `crates/acedia-llm/src/pool.rs` | implemented |
 | U100 | `llmpolicy/policy.go`, `agent/session_affinity.go`, `docs/maas-cache-affinity.md` | `crates/acedia-llm/src/affinity.rs` | planned |
 | U101 | `llmrec/llmrec.go`, `llmrec/capture.go` | `crates/acedia-llm/src/pool.rs` | in_progress |
-| U102 | `llmrec/context_telemetry.go`, `db/llm_context.go`, `docs/context-telemetry.md` | `crates/acedia-llm/src/pool.rs` | in_progress |
+| U102 | `llmrec/context_telemetry.go`, `db/llm_context.go` | `crates/acedia-llm/src/types.rs` | implemented |
 | U103 | `agent/session_affinity.go` | `crates/acedia-llm/src/affinity.rs` | planned |
 | U104 | `db/config.go`, `db/llmretry.go`, `db/llm_usage.go` | `crates/acedia-core/src/store.rs` | in_progress |
 | U105 | `agent/providerstop.go`, `agent/planner_progress.go` | `crates/acedia-llm/src/types.rs` | in_progress |

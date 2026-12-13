@@ -1776,3 +1776,91 @@ async fn a_running_task_gets_its_proxy_credentials_without_a_person_asking() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn model_calls_are_stored_by_size_and_the_measurement_can_be_turned_off() {
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    app.start(task).unwrap();
+    let _ = app.step(task).await;
+    // one row for each call the step made.
+    let stored = app.database().list_json("llm_context").unwrap();
+    assert!(!stored.is_empty(), "a model call was measured");
+    let shown = format!("{stored:?}");
+    assert!(
+        !shown.contains("intent context"),
+        "no prompt text is stored"
+    );
+    assert!(!shown.contains("inspect the local fixture"));
+    for (_, document) in &stored {
+        // a row holds sizes, counts and names only.
+        for key in [
+            "tool_count",
+            "message_count",
+            "system_static_bytes",
+            "system_dynamic_bytes",
+            "tools_bytes",
+            "messages_user_bytes",
+            "tool_result_bytes",
+            "input_tokens",
+            "cache_read_tokens",
+            "success",
+        ] {
+            assert!(document.get(key).is_some(), "{key} missing from {document}");
+        }
+        assert!(document.get("messages").is_none() && document.get("content").is_none());
+    }
+    // the newest come first.
+    let samples = app.context_samples(50).unwrap();
+    assert_eq!(samples.len(), stored.len());
+    assert!(samples[0].at >= samples[samples.len() - 1].at);
+    assert!(samples.iter().all(|sample| sample.task_id == Some(task)));
+    assert_eq!(samples[0].role, "worker");
+    // switched off, no call is measured, and the choice survives a reopen.
+    app.set_context_telemetry(false).unwrap();
+    assert!(!app.context_telemetry());
+    let before = app.context_samples(500).unwrap().len();
+    let _ = app.step(task).await;
+    assert_eq!(app.context_samples(500).unwrap().len(), before);
+    drop(app);
+    let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    assert!(!app.context_telemetry());
+    app.set_context_telemetry(true).unwrap();
+    assert!(app.context_telemetry());
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "context_telemetry_set")
+            .count(),
+        2
+    );
+    // the history is bounded: the oldest rows go first.
+    let document = serde_json::to_value(&samples[0]).unwrap();
+    for index in 0..2100 {
+        app.database()
+            .put_json(
+                "llm_context",
+                &format!("{index:013}-00000000-0000-0000-0000-000000000000"),
+                &document,
+            )
+            .unwrap();
+    }
+    app.set_nuclei_config(app.nuclei_config()).unwrap();
+    let task = only_task(&app);
+    let _ = app.step(task).await;
+    let kept = app.database().list_json("llm_context").unwrap();
+    assert!(kept.len() <= 2000, "{} rows kept", kept.len());
+    // the newest rows are the ones that stay.
+    assert!(
+        kept.iter()
+            .all(|(key, _)| !key.starts_with("0000000000000-"))
+    );
+}

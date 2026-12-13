@@ -145,6 +145,9 @@ impl AppState {
                 let mut view = ModelView {
                     priority: profile.priority,
                     context_window: profile.context_window,
+                    context_calls: 0,
+                    context_bytes: 0,
+                    cache_read_percent: 0,
                     id: profile.id,
                     provider: profile.provider.label().into(),
                     model: profile.model,
@@ -159,6 +162,25 @@ impl AppState {
                     view.input_tokens = view.input_tokens.saturating_add(call.usage.input_tokens);
                     view.output_tokens =
                         view.output_tokens.saturating_add(call.usage.output_tokens);
+                }
+                // what a call to this profile carried, by size only.
+                let mut carried = acedia_llm::ContextTotals::default();
+                for sample in pool
+                    .context_samples()
+                    .iter()
+                    .filter(|sample| sample.profile_id == view.id)
+                {
+                    carried.add(sample);
+                }
+                view.context_calls = carried.calls;
+                // the mean size of one call. with no call there is no mean.
+                let sent = carried.system_static_bytes
+                    + carried.system_dynamic_bytes
+                    + carried.tools_bytes
+                    + carried.messages_bytes;
+                if let Some(mean) = sent.checked_div(carried.calls) {
+                    view.context_bytes = mean;
+                    view.cache_read_percent = (carried.cache_read_ratio() * 100.0).round() as u64;
                 }
                 // the breaker state counts even before a call in this session:
                 // it may have been restored from an earlier one.

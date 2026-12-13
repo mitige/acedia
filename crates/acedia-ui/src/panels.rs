@@ -1506,6 +1506,18 @@ fn models<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                     &format!("{} / {}", model.input_tokens, model.output_tokens),
                     theme,
                 ))
+                .child(key_value(
+                    "context per call",
+                    &if model.context_calls > 0 {
+                        format!(
+                            "{} bytes over {} calls, {}% read from cache",
+                            model.context_bytes, model.context_calls, model.cache_read_percent
+                        )
+                    } else {
+                        "no call measured".to_owned()
+                    },
+                    theme,
+                ))
                 .child(
                     row()
                         .gap(5.0)

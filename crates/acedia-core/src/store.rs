@@ -586,6 +586,16 @@ impl Database {
         Ok(entries)
     }
 
+    /// removes one stored row. a missing key is not an error.
+    pub fn remove_json(&self, namespace: &str, key: &str) -> Result<(), StoreError> {
+        let connection = self.connection.lock();
+        connection.execute(
+            "delete from key_value where namespace=?1 and key=?2",
+            params![namespace, key],
+        )?;
+        Ok(())
+    }
+
     pub fn get_json(
         &self,
         namespace: &str,

@@ -17,11 +17,14 @@ struct Fixture {
     first: Id,
     second: Id,
     home: tempfile::TempDir,
+    /// the model of the fixture. a test gives it the answers it needs.
+    transport: Arc<MockTransport>,
 }
 
 fn fixture(phase: TaskPhase) -> Fixture {
     let home = tempfile::tempdir().unwrap();
-    let app = AppRuntime::open_with(home.path(), Arc::new(MockTransport::default())).unwrap();
+    let transport = Arc::new(MockTransport::default());
+    let app = AppRuntime::open_with(home.path(), transport.clone()).unwrap();
     let mut ws = Workspace::default();
     let mut add = |name| {
         let company = ws.add_company(name, vec![ScopeRule::allow("localhost")]);
@@ -55,6 +58,7 @@ fn fixture(phase: TaskPhase) -> Fixture {
         first,
         second,
         home,
+        transport,
     }
 }
 
@@ -1183,6 +1187,66 @@ fn the_assets_panel_searches_with_an_expression_and_shows_a_broken_one() {
     f.click("ws-0");
     f.click(&format!("task-{}", f.second));
     assert!(f.shell.state.ui.asset_query.text.is_empty());
+}
+
+#[test]
+fn the_models_panel_shows_how_large_a_call_to_each_profile_was() {
+    use acedia_core::ScopeDecision;
+    let mut f = fixture(TaskPhase::Running);
+    // two panels share this workspace: give both room.
+    f.shell.update(|desktop, _| {
+        desktop.ui.toggle_panels_locked();
+        desktop.ui.panel_mut(PanelKind::Models).h = 700.0;
+        desktop.ui.panel_mut(PanelKind::Agents).h = 700.0;
+    });
+    // an operator adds a profile, gives the task a scope and a direction,
+    // and binds the profile to the task.
+    f.enter_profile();
+    f.type_field("profile-key", "env:FIXTURE_AI_KEY");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.click("ws-2");
+    f.click("chain-add-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let review = f.app.workspace.read().task_review(f.first).unwrap();
+    f.app
+        .add_scope_rule(review, ScopeDecision::Allow, "127.0.0.1")
+        .unwrap();
+    f.app.queue_intent(f.first).unwrap();
+    f.click("ws-2");
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("no call measured"), "{shown}");
+    // one step of the running task makes one call to the model.
+    f.transport.succeed(
+        "local",
+        "the local answer",
+        acedia_llm::Usage {
+            input_tokens: 20,
+            output_tokens: 4,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            turns: 1,
+        },
+    );
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(f.app.step(f.first))
+        .unwrap();
+    // the desktop syncs after a step of the engine, as it does in the loop.
+    f.shell.update(|desktop, _| desktop.sync_engine());
+    f.click("ws-2");
+    let shown = f.rendered().join("\n");
+    // the size of the call, with no text of what it held.
+    assert!(
+        shown.contains("bytes over 1 calls, 0% read from cache"),
+        "{shown}"
+    );
+    assert!(shown.contains("context per call"), "{shown}");
+    assert_eq!(f.app.pool().context_samples().len(), 1);
+    assert!(!shown.contains("intent context"), "no prompt text is shown");
+    // measurement can be switched off on the runtime the panel reads.
+    f.app.set_context_telemetry(false).unwrap();
+    assert!(!f.app.context_telemetry());
 }
 
 #[test]

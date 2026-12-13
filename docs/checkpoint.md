@@ -1,8 +1,26 @@
-# checkpoint: searching assets with an expression
+# checkpoint: what each call to a model sent
 
-the working tree is based on `21f93ec`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `31bea83`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## what each call to a model sent
+
+**a call to a model was known only by the tokens it used.** how large the prompt was, how much of it the tools took, and how much the provider read from its cache were not recorded. the reference application measures each call by size, and [acedia now does the same](<../crates/acedia-llm/src/types.rs>).
+
+- **what is measured.** the system message is split into the part that is the same for every task and the part that names the task. the tools are counted and measured by their serialized size. each message is measured by its serialized size and sorted by role. the size of the last message and of the tool results is kept apart. the tokens the provider reported are kept with it, read and written to the cache included.
+- **one row for each call.** a call that fails is measured too, with no usage. a failover leaves one row for each profile that was tried.
+- **nothing of the text is kept.** a measurement holds sizes, counts and names. the raw capture of a request is a separate switch, and a test shows that measurement alone keeps no text of the prompt, the tools or the answer.
+- **nothing changes in what a provider receives.** the split is told to the pool by a range inside the system message, and that range is never put on the wire. a test checks the four request shapes.
+- **where it is kept.** the application stores each measurement in its database, with at most 2000 rows and the oldest dropped first. `acedia llm context` shows the totals and the newest rows. the models panel shows the mean size of a call to each profile and the share read from the cache.
+
+**two things the work found.** the models panel did not refresh after the engine worked in the background, so its call counts stayed stale until something else redrew them. it now refreshes after each step of the engine. and a test of the breakers compared a cooling-off window to an exact number of milliseconds. a millisecond can pass between the two readings of a clock, so the test now accepts a window a millisecond shorter.
+
+**one difference from the reference.** that application splits the system message at one boundary. acedia appends a rule to every system message that no task can edit away, so the part that names the task lies between two boundaries. the measurement uses that range. the default is on, as in the reference, and `acedia settings telemetry --off` turns it off.
+
+**what was observed.** [three tests](<../crates/acedia-llm/src/pool.rs>) measure a request field by field, see one sample per call with no text in it, and see one sample per profile in a failover. [a transport test](<../crates/acedia-llm/src/transport.rs>) shows that no request shape carries the range. [an engine test](<../crates/acedia-agent/src/engine.rs>) ran a planner round and a worker round and saw each measured with both parts of its system message apart. [a runtime test](<../crates/acedia-runtime/src/tests/desk.rs>) saw the rows stored, the setting kept across a reopen and the history bounded. the command line and the models panel were each covered by a test.
+
+the inventory now counts 8 implemented rows, 97 in progress and 37 planned. [u102](<feature-inventory.md>) is the eighth.
 
 ## searching assets with an expression
 
@@ -331,7 +349,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 464 tests passed with no failures or ignores: 91 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 82 agent, 72 runtime, 80 ui, 13 cli integration and 19 verifier tests. all 454 from the previous checkpoint still passed, with ten additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 472 tests passed with no failures or ignores: 91 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 83 agent, 73 runtime, 81 ui, 14 cli integration and 19 verifier tests. all 464 from the previous checkpoint still passed, with eight additions and one made tolerant of a millisecond. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -371,7 +389,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 531 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 564 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 539 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 572 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -395,7 +413,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the assets scene changed because the panel has a search field. the first run of the gate refused it, because the list of assets was drawn in a different order from one launch to the next. that was a regression in the panel and not a stale picture. it is fixed, and six launches of one build now draw the same scene. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `6c712ffc6f26b9c838d50fb71a0b8aa035a216af7ed9892c148047a6537255b8`. the llm and verifier hashes did not change. the installer repeated the same 464 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the models scene changed because a profile shows the size of a call to it. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `acffc07ddd2d5bbfe392148ef38562435a9135a9b179b11a1e1237085801a1d1`. the llm binary changed with the pool and has sha-256 `af279b4dc5d99eea` at its start. the installer repeated the same 472 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: searching assets with an expression
+
+the earlier verification compared the same twelve rune scenes. the assets scene had changed because the panel has a search field. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `6c712ffc6f26b9c838d50fb71a0b8aa035a216af7ed9892c148047a6537255b8`. the installer repeated 464 tests before copying binaries.
 
 ## previous installation: the lessons of a closing round
 

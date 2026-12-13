@@ -376,6 +376,10 @@ impl DesktopShell {
             .as_ref()
             .and_then(EngineLoop::note)
             .or_else(|| self.ui.engine_note.take());
+        // the models panel follows the work the engine did in the background.
+        if let Some(runtime) = self.runtime.clone() {
+            self.ui.refresh_models(&runtime);
+        }
     }
 
     fn create_task(&mut self, request: TaskRequest) {
