@@ -1854,12 +1854,19 @@
       "behavior": "Machine-verifiable CORS proof on captured evidence.",
       "invariants": "Fetch/browser serialized origins validated byte-for-byte incl. lowercase scheme/canonical IP/omitted default ports; multiple valued headers fail closed; wildcard with credentials rejected; otherwise ACAO must exactly equal Origin. `IsCORSFinding` checks canonical vuln class token.",
       "integrations": "Bound evidence headers and finding verification/report writer.",
-      "acedia": "crates/acedia-core/src/evidence.rs",
-      "state": "in_progress",
+      "acedia": "crates/acedia-core/src/cors.rs",
+      "state": "implemented",
       "verification": [
+        "acedia_core::cors::tests::a_browser_origin_is_lowercase_canonical_and_has_no_default_port",
+        "acedia_core::cors::tests::the_allowed_origin_must_equal_the_requesting_origin",
+        "acedia_core::cors::tests::repeated_empty_and_missing_headers_fail_closed",
+        "acedia_core::cors::tests::a_wildcard_may_not_be_combined_with_credentials",
+        "acedia_core::cors::tests::a_class_names_a_cors_finding_by_its_token",
+        "acedia_core::evidence::tests::a_cors_claim_is_proven_from_the_stored_headers",
+        "acedia_agent::runtime::tests::evidence::a_cors_finding_is_proven_from_the_captured_headers",
         "acedia_core::evidence::tests::normalized_unicode_quotes_are_case_sensitive_and_keep_disposition"
       ],
-      "remaining": "negative test only: the cors class returns not assessed even when the quote matches. the independent header proof algorithm is not implemented"
+      "remaining": null
     },
     {
       "id": "U127",

@@ -66,6 +66,104 @@ async fn submit(fixture: &Fixture, args: Value) -> (Id, Value) {
 mod reports;
 
 #[tokio::test]
+async fn a_cors_finding_is_proven_from_the_captured_headers() {
+    use acedia_core::VerificationStatus;
+    let (mut f, root) = networked_fixture();
+    let db_path = root.path().join("isolated.db");
+    f.runtime = f
+        .runtime
+        .clone()
+        .with_storage(Database::open(&db_path).unwrap(), SecretBox::new([6; 32]));
+    let origin = "https://app.example.com";
+    // a captured exchange in which the response echoes the browser origin.
+    let echoed = capture(&f, |exchange| {
+        exchange.request_headers = vec![("Origin".into(), origin.into())];
+        exchange.response_headers = vec![
+            ("Content-Type".into(), "text/plain".into()),
+            ("Access-Control-Allow-Origin".into(), origin.into()),
+        ];
+    });
+    let args = {
+        let ws = f.workspace.read();
+        json!({"title":"local cors", "class":"cors", "poe":4, "traffic_ids":[echoed],
+            "asset_ids":[ws.assets.values().next().unwrap().id],
+            "goal_id":ws.open_goals(f.task_id)[0],
+            "evidence":["fixture bytes"]})
+    };
+    let (id, reply) = submit(&f, args).await;
+    assert_eq!(reply["status"], "verified", "{reply}");
+    {
+        let ws = f.workspace.read();
+        let finding = &ws.findings[&id];
+        assert_eq!(finding.verification_status, VerificationStatus::Verified);
+        assert_eq!(finding.traffic[0].role, TrafficRole::Proof);
+    }
+    // a second exchange with the same body allows another origin. bound as
+    // proof, it fails the claim: the finding is no longer verified, and a
+    // goal cannot be settled on it.
+    let other = capture(&f, |exchange| {
+        exchange.request_headers = vec![("Origin".into(), origin.into())];
+        exchange.response_headers = vec![(
+            "Access-Control-Allow-Origin".into(),
+            "https://other.example.com".into(),
+        )];
+    });
+    let worker = f.worker();
+    let add = f
+        .call(
+            &worker,
+            "bind_finding_traffic",
+            json!({"finding_id":id, "traffic_ids":[other], "expected_version":1, "role":"proof", "note":"second proof"}),
+        )
+        .await;
+    assert!(add.ok && add.changed, "{}", add.output);
+    assert_eq!(
+        f.workspace.read().findings[&id].traffic[1].role,
+        TrafficRole::Proof
+    );
+    // binding a proof exchange runs the assessment again.
+    {
+        let ws = f.workspace.read();
+        let finding = &ws.findings[&id];
+        assert_eq!(finding.verification_status, VerificationStatus::Unverified);
+        assert_eq!(
+            finding.verification_note,
+            "cors proof invalid: the allowed origin differs from the requesting origin"
+        );
+    }
+    let goal = f.workspace.read().open_goals(f.task_id)[0];
+    let planner = f.planner();
+    let settled = f
+        .call(
+            &planner,
+            "prove_goal",
+            json!({"goal_id": goal, "finding_id": id}),
+        )
+        .await;
+    assert!(!settled.ok);
+    assert!(
+        settled.output.contains("no verified direct proof"),
+        "{}",
+        settled.output
+    );
+    assert!(
+        !settled.output.contains("app.example.com"),
+        "the reason names no stored header value: {}",
+        settled.output
+    );
+    // a finding of another class with the same exchange is judged by its quote.
+    let plain = {
+        let ws = f.workspace.read();
+        json!({"title":"local evidence", "class":"other", "poe":3, "traffic_ids":[other],
+            "asset_ids":[ws.assets.values().next().unwrap().id],
+            "goal_id":ws.open_goals(f.task_id)[0],
+            "evidence":["fixture bytes"]})
+    };
+    let (_, reply) = submit(&f, plain).await;
+    assert_eq!(reply["status"], "verified", "{reply}");
+}
+
+#[tokio::test]
 async fn ordered_batch_keeps_the_first_note_and_bumps_once_across_restart() {
     let (mut f, root) = networked_fixture();
     let db_path = root.path().join("isolated.db");

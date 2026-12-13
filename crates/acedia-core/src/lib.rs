@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! durable domain model, dual graphs, scope gates, approvals, budgets, evidence and storage.
 
+pub mod cors;
 pub mod evidence;
 pub mod guard;
 pub mod hypothesis;

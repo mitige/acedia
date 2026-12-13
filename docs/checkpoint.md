@@ -1,8 +1,22 @@
-# checkpoint: the chain of models, its priorities and its breakers
+# checkpoint: the proof of a cors claim
 
-the working tree is based on `c04324b`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `d259af5`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the proof of a cors claim
+
+a finding whose class names cors was never verified. the assessment stopped at `a separate header assessment is required`, whatever the evidence held, and only a negative test covered it. the [cors module](<../crates/acedia-core/src/cors.rs>) now proves such a claim from the stored headers of each exchange bound as proof, with the rules of the reference application.
+
+- **the request origin.** it must be the only origin header, and it must be written as a browser writes it: lowercase, a canonical address, and no default port. `https://example.com`, `http://127.0.0.1:8080` and the opaque `null` pass. `https://example.com:443`, `http://0x7f.1` and `HTTPS://Example.com` do not, because a browser never sends them. a hand-written header cannot stand in for a browser's.
+- **the response.** exactly one allow-origin header, never empty. a wildcard may not be combined with credentials. any other allowed origin must equal the requesting origin exactly.
+- **one failed exchange fails the claim.** the finding then reads `unverified`, and its assessment line names the rule that broke. the quotes of the finding must still be found in the stored response bodies.
+
+**what was observed.** [five tests](<../crates/acedia-core/src/cors.rs>) cover the origin, the allowed origin, repeated and missing headers, the wildcard with credentials and the class. [a core test](<../crates/acedia-core/src/evidence.rs>) verified a claim from stored headers and failed it six ways, each with its reason, and saw a finding of another class judged by its quote alone. [a tool test](<../crates/acedia-agent/src/runtime/evidence_tests.rs>) reported a cors finding against a captured exchange whose response echoed the browser origin and saw it verified. it then bound a second exchange that allowed another origin: the finding lost its verified status with the reason, and a goal could not be settled on it.
+
+one fault was caught by its own test during the port. an origin with no scheme, such as `example.com`, was accepted where the reference refuses it. the tests of the other rules passed on the first run.
+
+the inventory now counts 6 implemented rows, 99 in progress and 37 planned. [u126](<feature-inventory.md>) is the sixth.
 
 ## the chain of models, its priorities and its breakers
 
@@ -243,7 +257,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 428 tests passed with no failures or ignores: 77 core, 62 network, 7 local laboratory, 13 integrations, 20 standalone llm, 74 agent, 69 runtime, 77 ui, 10 cli integration and 19 verifier tests. all 416 from the previous checkpoint still passed, with twelve additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 435 tests passed with no failures or ignores: 83 core, 62 network, 7 local laboratory, 13 integrations, 20 standalone llm, 75 agent, 69 runtime, 77 ui, 10 cli integration and 19 verifier tests. all 428 from the previous checkpoint still passed, with seven additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -283,7 +297,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 5 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099) and the local test laboratory (u123). 100 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 503 references in its rows, up from 488, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 527 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 510 references in its rows, up from 503, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 534 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -308,7 +322,11 @@ of the 142 rows, 5 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the models scene changed because a profile shows its priority and its context window. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `fb20b7aae6681bd0f321024af4d078942b5f4bafa44b263938753040f85e7709`. the llm binary changed with the pool. the installer repeated the same 428 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes, none of which changed. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `91f9a179ed9ef16ada76b830804828bbbfc66fdd486a559e6b0abc5d6185e188`. the llm and verifier hashes did not change. the installer repeated the same 435 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the chain of models, its priorities and its breakers
+
+the earlier verification compared the same twelve rune scenes. the models scene had changed because a profile shows its priority and its context window. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `fb20b7aae6681bd0f321024af4d078942b5f4bafa44b263938753040f85e7709`. the installer repeated 428 tests before copying binaries.
 
 ## previous installation: allowing a command once or for good
 

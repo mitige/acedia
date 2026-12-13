@@ -193,13 +193,25 @@ pub fn assess_quotes(
     {
         return (Unverified, "no proof traffic bound");
     }
-    // a text match alone never establishes class-specific header evidence.
-    if finding
-        .class
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|part| part.eq_ignore_ascii_case("cors"))
-    {
-        return (NotAssessed, "a separate header assessment is required");
+    // a cors claim is proven by the stored headers of each proof exchange,
+    // never by a quote matched against a body. one failed exchange fails the
+    // claim, and the reason names the rule it broke.
+    if crate::cors::is_cors_finding(&finding.class) {
+        for (n, &id) in finding.evidence_ids.iter().enumerate() {
+            let Some(item) = evidence.iter().find(|e| e.id == id) else {
+                return (NotAssessed, "missing evidence record");
+            };
+            if finding.traffic.get(n).is_some_and(|binding| {
+                !matches!(binding.role, TrafficRole::Proof | TrafficRole::Verification)
+            }) {
+                continue;
+            }
+            if let Err(error) =
+                crate::cors::validate_cors_proof(&item.request_headers, &item.response_headers)
+            {
+                return (Unverified, error.reason());
+            }
+        }
     }
     if !(3..=4).contains(&finding.poe) {
         return (Unverified, "proof level 3 or 4 is required");
@@ -409,6 +421,104 @@ mod tests {
     }
 
     #[test]
+    fn a_cors_claim_is_proven_from_the_stored_headers() {
+        let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        // one captured exchange: a browser origin that the response echoes.
+        let origin = "https://app.example.com";
+        let mut item = new_evidence(
+            200,
+            "text/plain",
+            None,
+            b"access-control-allow-origin: https://app.example.com".to_vec(),
+        );
+        item.request_headers = vec![header("Origin", origin)];
+        item.response_headers = vec![header("Access-Control-Allow-Origin", origin)];
+        item.sha256 = evidence_digest(&item);
+        let cors = || {
+            let mut f = finding(item.id, Uuid::new_v4());
+            f.class = "header_CORS".into();
+            f.quotes = vec!["access-control-allow-origin: https://app.example.com".into()];
+            f
+        };
+        let mut f = cors();
+        assert!(apply_verification(&mut f, std::slice::from_ref(&item)));
+        assert_eq!(f.status, FindingStatus::Verified);
+        // a stored exchange that breaks one rule fails the claim and names
+        // the rule, although the quote still matches the body.
+        let mut stored = item.clone();
+        for (request, response, note) in [
+            (
+                vec![header("Origin", origin)],
+                vec![header(
+                    "Access-Control-Allow-Origin",
+                    "https://other.example.com",
+                )],
+                "cors proof invalid: the allowed origin differs from the requesting origin",
+            ),
+            (
+                vec![header("Origin", "https://app.example.com:443")],
+                vec![header(
+                    "Access-Control-Allow-Origin",
+                    "https://app.example.com:443",
+                )],
+                "cors proof invalid: the request origin is not a browser origin",
+            ),
+            (
+                vec![header("Origin", origin)],
+                vec![
+                    header("Access-Control-Allow-Origin", "*"),
+                    header("Access-Control-Allow-Credentials", "true"),
+                ],
+                "cors proof invalid: a wildcard allows no credentials",
+            ),
+            (
+                vec![],
+                vec![header("Access-Control-Allow-Origin", origin)],
+                "cors proof invalid: the request has no single origin header",
+            ),
+            (
+                vec![header("Origin", origin)],
+                vec![],
+                "cors proof invalid: the response has no single allow-origin header",
+            ),
+            (
+                vec![header("Origin", origin)],
+                vec![
+                    header("Access-Control-Allow-Origin", origin),
+                    header("Access-Control-Allow-Origin", "https://other.example.com"),
+                ],
+                "cors proof invalid: the response has no single allow-origin header",
+            ),
+        ] {
+            stored.request_headers = request;
+            stored.response_headers = response;
+            stored.sha256 = evidence_digest(&stored);
+            let mut f = cors();
+            assert!(!apply_verification(&mut f, std::slice::from_ref(&stored)));
+            assert_eq!(f.verification_status, VerificationStatus::Unverified);
+            assert_eq!(f.verification_note, note);
+            assert_ne!(f.status, FindingStatus::Verified);
+        }
+        // another class is judged by its quotes alone: the same headers
+        // without an origin verify a quote that matches the body.
+        let mut plain = new_evidence(200, "text/plain", None, b"exact proof".to_vec());
+        plain.request_headers.clear();
+        plain.response_headers = vec![header("Access-Control-Allow-Origin", "*")];
+        plain.sha256 = evidence_digest(&plain);
+        let mut f = finding(plain.id, Uuid::new_v4());
+        assert!(apply_verification(&mut f, std::slice::from_ref(&plain)));
+        // a wildcard without credentials is a valid proof, as is the opaque origin.
+        stored.request_headers = vec![header("Origin", origin)];
+        stored.response_headers = vec![
+            header("Access-Control-Allow-Origin", "*"),
+            header("Access-Control-Allow-Credentials", "false"),
+        ];
+        stored.sha256 = evidence_digest(&stored);
+        let mut f = cors();
+        assert!(apply_verification(&mut f, std::slice::from_ref(&stored)));
+    }
+
+    #[test]
     fn normalized_unicode_quotes_are_case_sensitive_and_keep_disposition() {
         let item = new_evidence(
             200,
@@ -430,9 +540,15 @@ mod tests {
         assert!(apply_verification(&mut f, &records));
         assert_eq!(f.verification_status, VerificationStatus::Verified);
         assert_eq!(f.status, FindingStatus::Fixed);
+        // a cors claim is judged by the stored headers. this evidence holds
+        // no request origin, so the claim is not proven.
         f.class = "header_CORS".into();
         assert!(!apply_verification(&mut f, &records));
-        assert_eq!(f.verification_status, VerificationStatus::NotAssessed);
+        assert_eq!(f.verification_status, VerificationStatus::Unverified);
+        assert_eq!(
+            f.verification_note,
+            "cors proof invalid: the request has no single origin header"
+        );
         assert_eq!(f.poe, 4);
         let mut old = serde_json::to_value(&f).unwrap();
         old.as_object_mut().unwrap().remove("verification_status");

@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 5 are `implemented` (u055, u076, u083, u099 and u123), 100 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 6 are `implemented` (u055, u076, u083, u099, u123 and u126), 99 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -131,7 +131,7 @@ of 142 source-backed rows, 5 are `implemented` (u055, u076, u083, u099 and u123)
 | U123 | `internal/testnet/testnet.go` | `crates/acedia-net/tests/local_lab.rs` | implemented |
 | U124 | `hardening/*`, `egress-guard/*` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U125 | `server/ssrf_verification.go` | `crates/acedia-runtime/src/lib.rs` | planned |
-| U126 | `db/cors_verification.go` | `crates/acedia-core/src/evidence.rs` | in_progress |
+| U126 | `db/cors_verification.go` | `crates/acedia-core/src/cors.rs` | implemented |
 | U127 | `server/task_outcome.go`, `db/task_outcome.go`, `db/lessons.go`, `db/skill_gaps.go`, `server/skill_gaps.go` | `crates/acedia-core/src/store.rs` | in_progress |
 | U128 | `web/src/navigation/sidebar/sidebar-items.ts`, `web/src/app/(main)/_components/sidebar/*` | `crates/acedia-ui/src/panels.rs` | in_progress |
 | U129 | `web/src/i18n/*`, `web/src/stores/preferences/*`, `web/src/config/*` | `crates/acedia-ui/src/panels.rs` | in_progress |

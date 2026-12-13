@@ -170,6 +170,17 @@ the desktop checks the exact saved finding again when it handles your click. an 
 
 `triage` records the disposition. `assessment` records the machine's last check against stored evidence. `report` describes whether the text refers to the current evidence version. a current report can be unverified. a stale report can still contain matching quotes.
 
+#### how a cors claim is verified
+
+a finding whose class names cors, such as `cors` or `header_CORS`, is not proven by a quote matched against a body. the application reads the request and response headers of each exchange bound to the finding as proof, and checks them as a browser would:
+
+- **the request carries exactly one origin header**, written as a browser writes it: lowercase, with a canonical address and without a default port. `https://example.com`, `http://127.0.0.1:8080` and the opaque `null` are valid. `https://example.com:443`, `http://0x7f.1` and `HTTPS://Example.com` are not, because a browser never sends them.
+- **the response carries exactly one allow-origin header.** a missing, empty or repeated header fails the claim.
+- **a wildcard is not combined with credentials.** `*` together with `access-control-allow-credentials: true` fails.
+- **otherwise the allowed origin equals the requesting origin exactly.** a suffix, a prefix or a list of origins does not match.
+
+one failed exchange fails the claim. the finding then reads `unverified` and its assessment line names the rule that broke, for example `cors proof invalid: the allowed origin differs from the requesting origin`. the quotes of the finding still have to be found in the stored response bodies. binding another exchange as proof runs the check again, and a goal cannot be settled on a finding whose proof has failed.
+
 for runtime integrators: `update_finding_report` takes the **node** id (`finding_node_id`) in its legacy `finding_id` argument. `get_finding_traffic` and `bind_finding_traffic` take the **standalone** id instead. a report write replaces the whole text and its claims. an empty string clears the text. omitted proof level and claims mean 0 and no claims, not a request to reuse the original observations.
 
 - supply the `evidence_version` you read. a conflict refuses the update without replacing the report. never guess a version. without a supplied version, an unbound version-zero finding stays current. with a positive evidence version, the runtime records `-1`, so nonempty text is stale immediately.
