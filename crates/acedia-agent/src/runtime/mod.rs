@@ -55,6 +55,7 @@ pub const IMPLEMENTED_TOOLS: &[&str] = &[
     "get_finding_retest_context",
     "record_fact",
     "add_hint",
+    "close_task",
     "set_constraints",
     "set_goals",
     "add_intent",
@@ -125,6 +126,9 @@ pub struct ToolContext {
     pub role: AgentRole,
     pub worker: String,
     pub fence: u64,
+    /// the call belongs to a closing round of the task. only such a round
+    /// may write the closing note.
+    pub closing: bool,
 }
 
 impl ToolContext {
@@ -135,6 +139,7 @@ impl ToolContext {
             role: AgentRole::Worker,
             worker: worker.to_owned(),
             fence,
+            closing: false,
         }
     }
 
@@ -145,7 +150,14 @@ impl ToolContext {
             role: AgentRole::Planner,
             worker: "planner".into(),
             fence: 0,
+            closing: false,
         }
+    }
+
+    /// marks the context of a closing round.
+    pub fn closing(mut self) -> Self {
+        self.closing = true;
+        self
     }
 
     /// the main agent of a task, speaking with the operator. it holds no
@@ -157,6 +169,7 @@ impl ToolContext {
             role: AgentRole::MainAgent,
             worker: "mainagent".into(),
             fence: 0,
+            closing: false,
         }
     }
 
@@ -822,6 +835,7 @@ impl ToolRuntime {
             // graph writes
             "record_fact" => write::record_fact(self, ctx, args),
             "add_hint" => write::add_hint(self, ctx, args),
+            "close_task" => write::close_task(self, ctx, args),
             "set_constraints" => write::set_constraints(self, ctx, args),
             "set_goals" => write::set_goals(self, ctx, args),
             "add_intent" => write::add_intent(self, ctx, args),

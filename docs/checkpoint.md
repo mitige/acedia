@@ -1,8 +1,23 @@
-# checkpoint: a scan with the real nuclei engine
+# checkpoint: the lessons of a closing round
 
-the working tree is based on `774eb20`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `33e9638`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the lessons of a closing round
+
+**a settled task left counts and a reason, and nothing of what the work taught.** the engine had one closing round, and it ran only when a task ran out of budget. it may now write a closing note, and a task that settles on its goals gets one closing round as well.
+
+- **the note.** in a closing round the planner may call `close_task` with a summary of at most 1200 characters and at most eight lessons of at most 400 characters each. a note that breaks a bound is refused, never cut. the note waits on the running task until the task settles, and is then kept with the outcome.
+- **where it runs.** once when the budget reaches its reserve, as before, and once more before a running task settles on met goals. before a settlement the round spends only what the task has left and never more than the reserve. a task with nothing left settles without a note. a failed model call in the round still settles the task. a task that already settled is not asked again.
+- **what a later task is given.** the planner of a task reads the lessons of the tasks that settled before it in the same company, at most eight. they are model-authored and may relay target text, so they are framed as data and placed first in the round, where the context limit cannot cut them away. a task of another company is not given them.
+- **where a person reads it.** the tasks panel, the exported report and `acedia task outcome <task-id>` show the summary and the lessons. each marks them as the model's account of the work, not as a verified one.
+
+**one rule changed.** a test stated that a task whose goals are met settles without another model call. a closing round needs a model, so that rule could not hold as it was. what holds now is what matters: the settlement itself never depends on the round. [the test](<../crates/acedia-agent/src/engine.rs>) was rewritten to say so. it settles the task with no model answering, and checks that a settled task is not asked again.
+
+**what was observed.** [three engine tests](<../crates/acedia-agent/src/engine.rs>) saw a closing round write its note and keep it with the outcome, spend only what the task had left, and hand the lessons of an earlier task to a later planner inside a data boundary while a task of another company received none. [a tool test](<../crates/acedia-agent/src/runtime/tests.rs>) saw the note refused outside a closing round, refused in five ways when it broke a bound, and kept within them. [a model test](<../crates/acedia-core/src/model.rs>) covered the note on a task, the lessons of a company and an outcome stored before notes existed. the report, the tasks panel and the command were each covered by a test.
+
+the notes come from a mock provider in every test. no real model has written one yet. the inventory keeps 6 implemented rows, 99 in progress and 37 planned. the [entry for the closing round](<feature-inventory.md#additions-beyond-upstream>) records the change.
 
 ## a scan with the real nuclei engine
 
@@ -299,7 +314,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 447 tests passed with no failures or ignores: 83 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 77 agent, 72 runtime, 78 ui, 11 cli integration and 19 verifier tests. all 445 from the previous checkpoint still passed, with two additions. one of them runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 454 tests passed with no failures or ignores: 84 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 81 agent, 72 runtime, 79 ui, 12 cli integration and 19 verifier tests. all 447 from the previous checkpoint still passed, with seven additions and one rewritten to state a changed rule. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -339,7 +354,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 521 references in its rows and 25 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 546 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 521 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 554 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -355,7 +370,6 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## next implementation priorities
 
-- let the closing round record lessons from the work, and keep them with the outcome.
 - score profiles by recorded reliability instead of the order set by hand.
 - the scan with the real engine covered a loopback target only. the engine never uses a proxy for a loopback address, so that scan left no recorded traffic. a scan of another host through the recording proxy has not been observed. do not contact any target that is not a local fixture.
 - compare the original triage and separate report workflow states, including dismissed counts and proof exclusions, with the pinned database. keep operator dispositions independent of automatic reassessment. show a plaintext warning next to the full export action as well as in reports.
@@ -364,7 +378,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes, none of which changed. the suite included the scan with the installed engine. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `178b7ab9cb50880bd1843fa879ed3db7552801e9761eec31e6be0353cf85aa7d`. the llm and verifier hashes did not change. the installer repeated the same 447 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the models and profile scenes changed because both show the tools panel, which lists the new tool. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `eceb356dac42f845f97f5b1a8e4da6f15dd03dfe36219481b2db7a2faa8b962e`. the llm and verifier hashes did not change. the installer repeated the same 454 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: a scan with the real nuclei engine
+
+the earlier verification compared the same twelve rune scenes, none of which changed. the suite included the scan with the installed engine. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `178b7ab9cb50880bd1843fa879ed3db7552801e9761eec31e6be0353cf85aa7d`. the installer repeated 447 tests before copying binaries.
 
 ## previous installation: what a worker is given
 

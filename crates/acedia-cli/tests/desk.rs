@@ -712,3 +712,96 @@ fn cli_replays_a_recorded_exchange_as_edited_or_as_it_was() {
         2
     );
 }
+
+#[test]
+fn cli_shows_the_outcome_of_a_settled_task_with_its_lessons() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let task = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"task"), args].concat(), success)
+    };
+    let created = task(
+        &[
+            "new",
+            "--title",
+            "a settled fixture",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+        ],
+        true,
+    );
+    let task_id: acedia_core::Id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    // a task that has not settled has no outcome to show.
+    task(&["outcome", &task_id.to_string()], false);
+    task(&["outcome", &acedia_core::Id::new_v4().to_string()], false);
+    // the engine settles the task in another process of the same home.
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(home, transport).unwrap();
+        let mut workspace = app.workspace.write();
+        workspace.tasks.get_mut(&task_id).unwrap().phase = acedia_core::TaskPhase::Done;
+        workspace.outcomes.push(acedia_core::TaskOutcome {
+            id: acedia_core::Id::new_v4(),
+            task_id,
+            phase: acedia_core::TaskPhase::Done,
+            reason: "all 1 goals met".into(),
+            goals_met: 1,
+            goals_open: 0,
+            directions_done: 1,
+            directions_failed: 0,
+            directions_cancelled: 0,
+            findings: 1,
+            findings_verified: 1,
+            facts: 2,
+            tokens: 900,
+            turns: 6,
+            closing: acedia_core::ClosingNote {
+                summary: "the loopback service exposed one route".into(),
+                lessons: vec!["the status route answers without a session".into()],
+            },
+            at: 0,
+        });
+        drop(workspace);
+        app.save("operator", "fixture").unwrap();
+    }
+    let shown = task(&["outcome", &task_id.to_string()], true);
+    assert!(
+        shown.starts_with("all 1 goals met. goals 1 met, 0 open."),
+        "{shown}"
+    );
+    assert!(shown.contains("spent 900 tokens in 6 turns"), "{shown}");
+    assert!(
+        shown.contains("closing summary: the loopback service exposed one route"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("lesson: the status route answers without a session"),
+        "{shown}"
+    );
+}

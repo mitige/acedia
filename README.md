@@ -42,6 +42,7 @@ the installer runs offline. on its first run it needs the locked nix and cargo d
 ## using it
 
 - **start a task.** choose **new task** and give it a title, the company the targets belong to, and one authorized host per line. an optional objective becomes the task's first goal. the task starts with a bounded budget of 2,000,000 tokens and 4,000 turns, which you can lower or raise. [details](<docs/installation.md#creating-a-task-with-its-targets>)
+- **carry lessons forward.** before a task settles, its closing round writes a short summary and a few lessons. they are kept with the outcome, and the planner of a later task in the same company reads them as data.
 - **let it work.** **start** turns on an engine that advances every running task in the background. a planner opens directions and a worker carries out each one with real tools. you can pause, resume or cancel any direction, add a goal to a task that has settled, and reopen it. the engine runs only while you have it on. [details](<docs/installation.md#adding-a-direction-and-running-the-engine>)
 - **talk to the task.** the chat panel is a conversation with the main agent of the selected task. it answers from what the work recorded and can add, hold back or drop a direction when you ask. it cannot change the goals, widen the scope, contact a target or record a finding. [details](<docs/installation.md#writing-to-the-main-agent>)
 - **review.** requests from agents wait in the approvals panel. a receipt that failed after a tool ran is listed so you can see what changed before resuming. [details](<docs/installation.md#reviewing-operator-requests>)
@@ -56,7 +57,6 @@ three rules hold throughout. a task needs your explicit authorization and a decl
 - the nuclei stage has not been run against a real target. one test runs an installed engine against a laboratory on the same machine.
 - chat has no streaming reply, and several routing rules of the reference reasoning project were not ported. the inventory lists them.
 - there is no web interface, no remote access and no live view of a session.
-- a settled task records counts and a reason, with no lessons or written summary.
 
 ## the interface
 

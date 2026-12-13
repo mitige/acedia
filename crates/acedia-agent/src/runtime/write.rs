@@ -375,6 +375,60 @@ pub(crate) fn record_fact(
     })
 }
 
+/// writes the closing note of a task: one summary of the work and the
+/// lessons it taught. the note is kept with the outcome when the task
+/// settles, and the lessons are offered to the planner of a later task of
+/// the same company. only a closing round may write it.
+pub(crate) fn close_task(
+    runtime: &ToolRuntime,
+    ctx: &ToolContext,
+    args: &Value,
+) -> Result<HandlerOutput, ToolError> {
+    if !ctx.closing {
+        return Err(ToolError::NotAuthorized(
+            "close_task is available only in a closing round of the task".into(),
+        ));
+    }
+    let lessons: Vec<String> = match args.get("lessons") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().unwrap_or_default().trim().to_owned())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let note = acedia_core::ClosingNote {
+        summary: args
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+        lessons,
+    };
+    note.check()
+        .map_err(|reason| ToolError::InvalidInput(reason.to_owned()))?;
+    let mut workspace = runtime.workspace.write();
+    workspace
+        .record_closing(ctx.task_id, note)
+        .map_err(|error| ToolError::Failed(error.to_string()))?;
+    // the activity keeps the shape of the note, never its text.
+    let kept = workspace
+        .tasks
+        .get(&ctx.task_id)
+        .and_then(|task| task.closing.as_ref())
+        .map_or(0, |note| note.lessons.len());
+    workspace.activity(
+        Some(ctx.task_id),
+        &ctx.actor(),
+        "task_closing_recorded",
+        &format!("a summary and {kept} lessons"),
+    );
+    Ok(HandlerOutput::changed(json!({
+        "recorded": true,
+        "lessons": kept,
+    })))
+}
+
 pub(crate) fn add_hint(
     runtime: &ToolRuntime,
     ctx: &ToolContext,

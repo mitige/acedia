@@ -221,6 +221,21 @@ pub fn generate_report(
                     outcome.tokens,
                     outcome.turns,
                 ));
+                // what the closing round wrote is the model's own account of
+                // the work. it is kept with the figures and marked as such.
+                let summary = outcome.closing.summary.trim();
+                if !summary.is_empty() {
+                    out.push_str(&format!(
+                        "closing summary (the model's account of the work, not a verified one):\n\n{summary}\n\n"
+                    ));
+                }
+                if !outcome.closing.lessons.is_empty() {
+                    out.push_str("lessons kept with the outcome (written by the model):\n\n");
+                    for lesson in &outcome.closing.lessons {
+                        out.push_str(&format!("- {}\n", lesson.trim()));
+                    }
+                    out.push('\n');
+                }
             }
             // A disposition is not the same as a verification result. Keep
             // all rows in the tabular exports; omit dismissed findings here.
@@ -610,8 +625,23 @@ mod tests {
             tokens: 12_000,
             turns: 40,
             at: 7,
+            closing: acedia_core::ClosingNote {
+                summary: "the loopback service exposed one unauthenticated status route".into(),
+                lessons: vec![
+                    "the status route answers without a session cookie".into(),
+                    "a redirect on this host moves to a port no rule names".into(),
+                ],
+            },
         });
         let markdown = generate_report(&project, task, ReportFormat::Markdown).unwrap();
+        assert!(
+            markdown.contains("closing summary (the model's account of the work, not a verified one):\n\nthe loopback service"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("lessons kept with the outcome (written by the model):\n\n- the status route answers without a session cookie\n- a redirect on this host moves to a port no rule names"),
+            "{markdown}"
+        );
         for line in [
             "## outcome",
             "phase: timeout",

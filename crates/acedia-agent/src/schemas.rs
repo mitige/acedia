@@ -57,6 +57,18 @@ pub fn parameters(name: &str) -> Value {
     match name {
         "graph_overview" | "task_brief" | "list_goals" | "list_companies" | "list_tasks"
         | "list_worker_traces" | "list_llm_profiles" | "hypothesis_tree" => object(json!({}), &[]),
+        "close_task" => object(
+            json!({
+                "summary": text("what the task did and found, in at most 1200 characters"),
+                "lessons": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {"type": "string"},
+                    "description": "what later work in this company should know. at most 8 lessons of at most 400 characters each"
+                }
+            }),
+            &["summary"],
+        ),
         "get_intent_context" => object(
             json!({
                 "intent_id": id("the direction to read. it defaults to the direction assigned to the caller"),

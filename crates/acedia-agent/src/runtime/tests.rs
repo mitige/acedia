@@ -2195,3 +2195,92 @@ async fn a_worker_pages_through_the_evidence_of_its_direction() {
         .await;
     assert!(!fact.ok);
 }
+
+#[tokio::test]
+async fn a_closing_note_is_written_only_in_a_closing_round_and_within_its_bounds() {
+    use acedia_core::TaskPhase;
+    let fixture = Fixture::new();
+    let task = fixture.task_id;
+    let note = json!({"summary": "the work and what it found", "lessons": ["one lesson"]});
+    // an ordinary planning round cannot write a closing note.
+    let planner = fixture.planner();
+    let refused = fixture.call(&planner, "close_task", note.clone()).await;
+    assert!(!refused.ok && !refused.changed);
+    assert!(
+        refused.output.contains("only in a closing round"),
+        "{}",
+        refused.output
+    );
+    // a worker has no access to the tool at all.
+    let worker = fixture.worker();
+    let refused = fixture.call(&worker, "close_task", note.clone()).await;
+    assert!(!refused.ok);
+    let closing = fixture.planner().closing();
+    for (args, reason) in [
+        (json!({"summary": "   ", "lessons": []}), "needs a summary"),
+        (
+            json!({"summary": "work", "lessons": vec!["a"; 9]}),
+            "at most 8 lessons",
+        ),
+        (
+            json!({"summary": "work", "lessons": ["a", "  "]}),
+            "must not be empty",
+        ),
+        (
+            json!({"summary": "work", "lessons": ["y".repeat(401)]}),
+            "over 400 characters",
+        ),
+        (
+            json!({"summary": "y".repeat(1201), "lessons": []}),
+            "over 1200 characters",
+        ),
+    ] {
+        let refused = fixture.call(&closing, "close_task", args.clone()).await;
+        assert!(
+            !refused.ok && refused.output.contains(reason),
+            "{args:?}: {}",
+            refused.output
+        );
+        assert!(fixture.workspace.read().tasks[&task].closing.is_none());
+    }
+    // within its bounds the note is kept on the running task.
+    let written = fixture.call(&closing, "close_task", note).await;
+    assert!(written.ok && written.changed, "{}", written.output);
+    assert_eq!(data(&written.output)["lessons"], 1);
+    {
+        let workspace = fixture.workspace.read();
+        let kept = workspace.tasks[&task].closing.clone().unwrap();
+        assert_eq!(kept.summary, "the work and what it found");
+        assert_eq!(kept.lessons, ["one lesson"]);
+        assert!(workspace.activities.iter().any(|activity| {
+            activity.event == "task_closing_recorded"
+                && activity.detail == "a summary and 1 lessons"
+        }));
+    }
+    // a task that is paused takes no note: the general check stops the
+    // call before the tool is reached.
+    fixture
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&task)
+        .unwrap()
+        .phase = TaskPhase::Paused;
+    let refused = fixture
+        .call(
+            &closing,
+            "close_task",
+            json!({"summary": "late", "lessons": []}),
+        )
+        .await;
+    assert!(!refused.ok, "{}", refused.output);
+    assert!(refused.output.contains("paused"), "{}", refused.output);
+    assert_eq!(
+        fixture.workspace.read().tasks[&task]
+            .closing
+            .as_ref()
+            .unwrap()
+            .summary,
+        "the work and what it found"
+    );
+}

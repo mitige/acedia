@@ -485,6 +485,7 @@ fn a_settled_task_shows_its_outcome_gets_a_goal_and_can_be_reopened() {
             facts: 4,
             tokens: 12_000,
             turns: 40,
+            closing: Default::default(),
             at: 0,
         });
     }
@@ -1064,6 +1065,67 @@ fn a_selected_exchange_is_replayed_on_its_own_thread_and_a_refusal_opens_nothing
     );
     assert!(!notice.contains("replay-fixture.invalid"), "{notice}");
     assert_eq!(received.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_settled_task_shows_the_summary_and_the_lessons_of_its_closing_round() {
+    let mut f = fixture(TaskPhase::Done);
+    {
+        let mut workspace = f.app.workspace.write();
+        workspace.tasks.get_mut(&f.first).unwrap().end_reason = Some("all 1 goals met".into());
+        let task_id = f.first;
+        workspace.outcomes.push(acedia_core::TaskOutcome {
+            id: acedia_core::Id::new_v4(),
+            task_id,
+            phase: TaskPhase::Done,
+            reason: "all 1 goals met".into(),
+            goals_met: 1,
+            goals_open: 0,
+            directions_done: 1,
+            directions_failed: 0,
+            directions_cancelled: 0,
+            findings: 1,
+            findings_verified: 1,
+            facts: 2,
+            tokens: 900,
+            turns: 6,
+            closing: acedia_core::ClosingNote {
+                summary: "The Loopback Service Exposed One Unauthenticated Route".into(),
+                lessons: vec![
+                    "The Status Route Answers Without A Session Cookie".into(),
+                    "A Redirect On This Host Moves To Another Port".into(),
+                ],
+            },
+            at: 0,
+        });
+    }
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0);
+    let shown = f.rendered();
+    let text = shown.join("\n");
+    assert!(text.contains("outcome: all 1 goals met"), "{text}");
+    // the model's account is shown as it was written, in the panel's case.
+    assert!(
+        text.contains("closing summary: the loopback service exposed one unauthenticated route"),
+        "{text}"
+    );
+    assert!(
+        text.contains("lesson: the status route answers without a session cookie"),
+        "{text}"
+    );
+    assert!(
+        text.contains("lesson: a redirect on this host moves to another port"),
+        "{text}"
+    );
+    // a settled task without a note shows neither line.
+    f.app.workspace.write().outcomes.clear();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    let shown = f.rendered().join("\n");
+    assert!(
+        !shown.contains("closing summary") && !shown.contains("lesson:"),
+        "{shown}"
+    );
 }
 
 #[test]

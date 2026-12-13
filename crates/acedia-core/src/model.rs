@@ -162,6 +162,10 @@ pub struct Task {
     pub intent_budget: Budget,
     pub target_gate: bool,
     pub turbo: bool,
+    /// what the closing round of the task wrote. it waits here until the
+    /// task settles, and is then kept with the outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing: Option<ClosingNote>,
     pub llm_profile_ids: Vec<String>,
     pub llm_rotate: bool,
     pub worker_count: u8,
@@ -193,6 +197,7 @@ impl Task {
                 used_turns: 0,
             },
             turbo: false,
+            closing: None,
             llm_profile_ids: Vec::new(),
             llm_rotate: false,
             worker_count: 1,
@@ -928,6 +933,8 @@ pub enum ModelError {
     MissingProof,
     #[error("intent prerequisites are not satisfied")]
     UnmetPrerequisite,
+    #[error("closing note: {0}")]
+    Closing(&'static str),
     #[error("no unclaimed frontier intent remains")]
     EmptyFrontier,
     #[error("this intent is {0}, so that action does not apply")]
@@ -965,6 +972,54 @@ impl ConversationRole {
 /// reached, so the sealed document cannot grow without bound.
 pub const CONVERSATION_LIMIT: usize = 200;
 
+/// the longest summary of a closing note, and the longest lesson.
+pub const CLOSING_SUMMARY_LIMIT: usize = 1200;
+pub const CLOSING_LESSON_LIMIT: usize = 400;
+/// how many lessons one closing note may hold.
+pub const CLOSING_LESSONS: usize = 8;
+
+/// what the closing round of a task wrote: one summary of the work and the
+/// lessons it drew. both are model-authored and may relay text that came from
+/// a target, so a reader frames them as data.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosingNote {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub lessons: Vec<String>,
+}
+
+impl ClosingNote {
+    pub fn is_empty(&self) -> bool {
+        self.summary.trim().is_empty() && self.lessons.is_empty()
+    }
+
+    /// checks a note before it is stored. nothing is cut: a note that breaks
+    /// a bound is refused, so its author writes it again.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let summary = self.summary.trim();
+        if summary.is_empty() {
+            return Err("a closing note needs a summary");
+        }
+        if summary.chars().count() > CLOSING_SUMMARY_LIMIT {
+            return Err("the summary of a closing note is over 1200 characters");
+        }
+        if self.lessons.len() > CLOSING_LESSONS {
+            return Err("a closing note holds at most 8 lessons");
+        }
+        for lesson in &self.lessons {
+            let lesson = lesson.trim();
+            if lesson.is_empty() {
+                return Err("a lesson must not be empty");
+            }
+            if lesson.chars().count() > CLOSING_LESSON_LIMIT {
+                return Err("a lesson is over 400 characters");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// the record a settled task leaves behind. it is stored with the workspace,
 /// so it survives a reopen and appears in an exported report. one task
 /// keeps every settlement it had, newest last.
@@ -985,6 +1040,10 @@ pub struct TaskOutcome {
     pub tokens: u64,
     pub turns: u64,
     pub at: i64,
+    /// what the closing round wrote about the work: one summary and the
+    /// lessons it drew. empty when no closing round ran.
+    #[serde(default)]
+    pub closing: ClosingNote,
 }
 
 impl TaskOutcome {
@@ -1122,6 +1181,49 @@ impl Workspace {
             .iter()
             .rev()
             .find(|outcome| outcome.task_id == task)
+    }
+
+    /// keeps what the closing round wrote on a running task. the note waits
+    /// there until the task settles. a later round may replace it.
+    pub fn record_closing(&mut self, task: Id, note: ClosingNote) -> Result<(), ModelError> {
+        note.check().map_err(ModelError::Closing)?;
+        let task = self
+            .tasks
+            .get_mut(&task)
+            .ok_or(ModelError::UnknownTask(task))?;
+        if task.phase != TaskPhase::Running {
+            return Err(ModelError::Closing(
+                "a closing note is written while the task is running",
+            ));
+        }
+        task.closing = Some(note);
+        Ok(())
+    }
+
+    /// the lessons the settled tasks of a company keep with their outcomes,
+    /// newest settlement first. at most eight are returned, so a planner of a
+    /// later task reads them in one glance.
+    pub fn company_lessons(&self, company: Id) -> Vec<String> {
+        let tasks: Vec<Id> = self
+            .tasks
+            .values()
+            .filter(|task| task.company_id == company)
+            .map(|task| task.id)
+            .collect();
+        let mut lessons: Vec<String> = Vec::new();
+        for outcome in self.outcomes.iter().rev() {
+            if tasks.contains(&outcome.task_id) {
+                for lesson in &outcome.closing.lessons {
+                    if lessons.len() == CLOSING_LESSONS {
+                        return lessons;
+                    }
+                    if !lessons.contains(lesson) {
+                        lessons.push(lesson.clone());
+                    }
+                }
+            }
+        }
+        lessons
     }
 
     pub fn task_target(&self, id: Id) -> Option<TaskTarget> {
@@ -1862,6 +1964,135 @@ mod tests {
             Approval::pending(Id::nil(), "operator question", "is this complete?", 0).review_text(),
             None
         );
+    }
+
+    #[test]
+    fn a_closing_note_waits_on_a_running_task_and_its_lessons_reach_later_tasks() {
+        let mut workspace = Workspace::default();
+        let company = workspace.add_company("laboratory", vec![]);
+        let mut task = Task::new(company, "first", vec![ScopeRule::allow("127.0.0.1")]);
+        task.authorized = true;
+        let first = workspace.create_task(task).unwrap();
+        // a note that breaks a bound is refused, never cut.
+        for (note, error) in [
+            (
+                ClosingNote {
+                    summary: String::new(),
+                    lessons: vec![],
+                },
+                ModelError::Closing("a closing note needs a summary"),
+            ),
+            (
+                ClosingNote {
+                    summary: "work".into(),
+                    lessons: vec!["a".into(); CLOSING_LESSONS + 1],
+                },
+                ModelError::Closing("a closing note holds at most 8 lessons"),
+            ),
+        ] {
+            assert_eq!(workspace.record_closing(first, note.clone()), Err(error));
+        }
+        // a task that is not running takes none.
+        workspace.tasks.get_mut(&first).unwrap().phase = TaskPhase::Done;
+        assert!(
+            workspace
+                .record_closing(first, ClosingNote::default())
+                .is_err()
+        );
+        workspace.tasks.get_mut(&first).unwrap().phase = TaskPhase::Running;
+        // a later round replaces an earlier note.
+        workspace
+            .record_closing(
+                first,
+                ClosingNote {
+                    summary: "first attempt".into(),
+                    lessons: vec!["an early lesson".into()],
+                },
+            )
+            .unwrap();
+        workspace
+            .record_closing(
+                first,
+                ClosingNote {
+                    summary: "the work".into(),
+                    lessons: vec!["the status route answers without a session".into()],
+                },
+            )
+            .unwrap();
+        let note = workspace.tasks[&first].closing.clone().unwrap();
+        assert_eq!(note.summary, "the work");
+        assert_eq!(note.lessons.len(), 1);
+        // only a settled task hands its lessons on.
+        assert!(workspace.company_lessons(company).is_empty());
+        let settled = |task: Id, reason: &str, lessons: Vec<String>| TaskOutcome {
+            id: Id::new_v4(),
+            task_id: task,
+            phase: TaskPhase::Done,
+            reason: reason.into(),
+            closing: ClosingNote {
+                summary: reason.into(),
+                lessons,
+            },
+            goals_met: 1,
+            goals_open: 0,
+            directions_done: 1,
+            directions_failed: 0,
+            directions_cancelled: 0,
+            findings: 0,
+            findings_verified: 0,
+            facts: 1,
+            tokens: 10,
+            turns: 1,
+            at: 1,
+        };
+        workspace
+            .outcomes
+            .push(settled(first, "all goals met", note.lessons.clone()));
+        // a second task of the same company settled later.
+        let mut task = Task::new(company, "second", vec![ScopeRule::allow("127.0.0.1")]);
+        task.authorized = true;
+        let second = workspace.create_task(task).unwrap();
+        workspace.outcomes.push(settled(
+            second,
+            "all goals met",
+            vec![
+                "the status route answers without a session".into(),
+                "a redirect moves to another port".into(),
+            ],
+        ));
+        // a task of another company is not read.
+        let elsewhere = workspace.add_company("elsewhere", vec![]);
+        let mut task = Task::new(elsewhere, "elsewhere", vec![ScopeRule::allow("10.0.0.1")]);
+        task.authorized = true;
+        let other = workspace.create_task(task).unwrap();
+        workspace.outcomes.push(settled(
+            other,
+            "all goals met",
+            vec!["elsewhere only".into()],
+        ));
+        // newest settlement first, each lesson in the order it was written,
+        // without a repeated lesson and never more than eight.
+        assert_eq!(
+            workspace.company_lessons(company),
+            [
+                "the status route answers without a session".to_owned(),
+                "a redirect moves to another port".to_owned(),
+            ]
+        );
+        assert_eq!(workspace.company_lessons(elsewhere), ["elsewhere only"]);
+        let mut many = settled(
+            first,
+            "all goals met",
+            (0..12).map(|n| format!("lesson {n}")).collect(),
+        );
+        many.at = 9;
+        workspace.outcomes.push(many);
+        assert_eq!(workspace.company_lessons(company).len(), CLOSING_LESSONS);
+        // a stored outcome from before notes existed reads back with none.
+        let mut old = serde_json::to_value(settled(first, "all goals met", vec![])).unwrap();
+        old.as_object_mut().unwrap().remove("closing");
+        let restored: TaskOutcome = serde_json::from_value(old).unwrap();
+        assert!(restored.closing.is_empty());
     }
 
     #[test]

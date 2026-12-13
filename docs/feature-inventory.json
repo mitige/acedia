@@ -182,7 +182,7 @@
         "acedia_runtime::tests::worker_evidence_survives_restart_and_planner_checks_the_record",
         "acedia_runtime::tests::finding_reports::malformed_report_calls_cannot_echo_untrusted_arguments_into_history_or_receipts",
         "acedia_runtime::tests::finding_reports::worker_and_planner_replace_a_sealed_report_across_restarts_without_copying_private_text",
-        "acedia_agent::engine::tests::a_task_whose_goals_are_met_settles_without_another_model_call",
+        "acedia_agent::engine::tests::a_task_whose_goals_are_met_settles_whether_or_not_a_closing_round_answers",
         "acedia_agent::engine::tests::met_goals_wait_for_running_work_and_for_an_operator_answer",
         "acedia_ui::host::selection_tests::a_settled_task_shows_its_outcome_gets_a_goal_and_can_be_reopened",
         "acedia_runtime::tests::desk::a_settled_task_can_be_given_a_goal_and_reopened",
@@ -475,7 +475,7 @@
         "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
         "acedia_agent::engine::tests::a_failed_wrap_up_call_still_settles_the_task",
         "acedia_runtime::tests::desk::a_budget_is_bounded_and_changes_only_for_a_reviewed_task",
-        "acedia_agent::engine::tests::a_task_whose_goals_are_met_settles_without_another_model_call",
+        "acedia_agent::engine::tests::a_task_whose_goals_are_met_settles_whether_or_not_a_closing_round_answers",
         "acedia_agent::engine::tests::met_goals_wait_for_running_work_and_for_an_operator_answer",
         "acedia_ui::host::selection_tests::a_settled_task_shows_its_outcome_gets_a_goal_and_can_be_reopened",
         "acedia_runtime::tests::desk::a_settled_task_can_be_given_a_goal_and_reopened",
@@ -2195,14 +2195,22 @@
       "id": "A006",
       "name": "budget control and closing round",
       "acedia": "crates/acedia-agent/src/engine.rs",
-      "behavior": "a task always has a bounded budget that the operator sets at creation or later. at the reserve the engine runs one closing round that only records, then settles the task",
+      "behavior": "a task always has a bounded budget that the operator sets at creation or later. at the reserve, and once more before a task settles on met goals, the engine runs one closing round that only records. the round may write a closing note: a short summary and at most eight lessons. the note is kept with the outcome, and the lessons of the settled tasks of a company are offered to the planner of a later task as data",
       "verification": [
         "acedia_agent::engine::tests::a_spent_budget_runs_one_wrap_up_round_and_then_settles",
         "acedia_agent::engine::tests::a_failed_wrap_up_call_still_settles_the_task",
         "acedia_runtime::tests::desk::a_budget_is_bounded_and_changes_only_for_a_reviewed_task",
-        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set"
+        "acedia_ui::host::selection_tests::a_deny_rule_needs_a_second_click_to_leave_and_a_budget_can_be_set",
+        "acedia_agent::engine::tests::a_closing_round_keeps_its_summary_and_lessons_with_the_outcome",
+        "acedia_agent::engine::tests::a_closing_round_spends_only_what_the_task_has_left",
+        "acedia_agent::engine::tests::the_planner_of_a_later_task_reads_the_lessons_of_earlier_ones_as_data",
+        "acedia_agent::runtime::tests::a_closing_note_is_written_only_in_a_closing_round_and_within_its_bounds",
+        "acedia_core::model::tests::a_closing_note_waits_on_a_running_task_and_its_lessons_reach_later_tasks",
+        "acedia_integrations::reports::tests::a_settled_task_reports_its_recorded_outcome",
+        "acedia_ui::host::selection_tests::a_settled_task_shows_the_summary_and_the_lessons_of_its_closing_round",
+        "cli_shows_the_outcome_of_a_settled_task_with_its_lessons"
       ],
-      "limit": "observed with a mock provider only. there is no endgame settlement or outcome"
+      "limit": "observed with a mock provider only. the closing note is the model's own account and is marked as such wherever it is shown or exported. a settlement with no budget left writes no note"
     },
     {
       "id": "A007",

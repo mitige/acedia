@@ -294,6 +294,17 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
                         .to_string(),
                     theme,
                 ));
+            // what the closing round wrote is the model's account of the work.
+            let summary = outcome.closing.summary.trim();
+            if !summary.is_empty() {
+                content = content.child(body_text(
+                    &format!("closing summary: {}", lc(summary)),
+                    theme,
+                ));
+            }
+            for lesson in outcome.closing.lessons.iter().take(8) {
+                content = content.child(body_text(&format!("lesson: {}", lc(lesson)), theme));
+            }
         }
         let (tested, total) = state.project.coverage(task.id);
         content = content

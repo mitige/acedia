@@ -182,7 +182,7 @@ these have no upstream row. they are recorded in the [machine-readable inventory
 | A003 | session engine that advances running tasks | `crates/acedia-runtime/src/engine_loop.rs` | two runtime tests and one desktop test |
 | A004 | nuclei scan of allowed targets with a one-day memo | `crates/acedia-agent/src/runtime/nuclei.rs` | nine tests with a local stand-in program, and one with an installed engine |
 | A005 | execution backend and nuclei settings | `crates/acedia-runtime/src/lib.rs` | one runtime test and one cli test |
-| A006 | bounded budget and one closing round | `crates/acedia-agent/src/engine.rs` | four engine, runtime and pointer tests |
+| A006 | bounded budget, closing rounds and the lessons they keep | `crates/acedia-agent/src/engine.rs` | engine, runtime, model, report, desktop and cli tests |
 | A007 | profile editing and the model chain of a task | `crates/acedia-runtime/src/profiles.rs` | one runtime, one cli and one pointer test |
 
 a004 is tested with a local stand-in program. when a nuclei engine is installed, one test also runs it against a laboratory on the loopback interface. the engine never uses a proxy for a loopback address, so that scan leaves no recorded traffic. no real target was scanned. a scanner match is third-party intelligence and never becomes a finding without a recorded proof.

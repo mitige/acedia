@@ -841,6 +841,11 @@ impl AppRuntime {
         self.workspace.read().tasks.get(&task_id).cloned()
     }
 
+    /// the newest outcome a task settled with, when it settled.
+    pub fn outcome(&self, task_id: Id) -> Option<acedia_core::TaskOutcome> {
+        self.workspace.read().latest_outcome(task_id).cloned()
+    }
+
     pub fn approval(&self, approval_id: Id) -> Option<Approval> {
         self.workspace.read().approvals.get(&approval_id).cloned()
     }

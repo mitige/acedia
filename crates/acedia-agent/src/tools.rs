@@ -234,6 +234,12 @@ impl ToolCatalog {
                 false,
             ),
             (
+                "close_task",
+                "in a closing round, record a short summary of the work and the lessons it taught",
+                &[Planner][..],
+                false,
+            ),
+            (
                 "record_coverage",
                 "record justified asset test coverage",
                 &[Worker, MainAgent, Auto, Pentest][..],

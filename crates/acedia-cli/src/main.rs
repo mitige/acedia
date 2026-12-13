@@ -357,6 +357,8 @@ enum TaskCommand {
     Rules,
     #[command(about = "allow one simple command persistently")]
     Allow { argv: Vec<String> },
+    #[command(about = "show why a task ended, what it produced and the lessons it kept")]
+    Outcome { task_id: Id },
     #[command(about = "re-send a recorded exchange, as it was or with edits")]
     Replay {
         traffic_id: Id,
@@ -829,6 +831,19 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
         TaskCommand::Rules => {
             for (index, rule) in runtime.intercept_rules().iter().enumerate() {
                 println!("{}\t{:?}\t{}", index, rule.effect, rule.expression);
+            }
+        }
+        TaskCommand::Outcome { task_id } => {
+            let outcome = runtime
+                .outcome(task_id)
+                .ok_or_else(|| anyhow::anyhow!("this task has not settled"))?;
+            println!("{}", outcome.summary());
+            let summary = outcome.closing.summary.trim();
+            if !summary.is_empty() {
+                println!("closing summary: {summary}");
+            }
+            for lesson in &outcome.closing.lessons {
+                println!("lesson: {}", lesson.trim());
             }
         }
         TaskCommand::Replay {
