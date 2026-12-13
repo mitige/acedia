@@ -1284,6 +1284,14 @@ impl AppRuntime {
         Ok(())
     }
 
+    /// detects an already-installed local nuclei binary and template directory
+    /// without any network request, validates them, and stores the configuration.
+    pub fn detect_nuclei(&self) -> Result<NucleiConfig, RuntimeError> {
+        let config = NucleiConfig::discover().map_err(RuntimeError::Message)?;
+        self.set_nuclei_config(Some(config.clone()))?;
+        Ok(config)
+    }
+
     pub fn intercept_rules(&self) -> Vec<InterceptRule> {
         self.runtime().rules.read().clone()
     }

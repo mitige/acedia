@@ -127,13 +127,16 @@ pub(crate) fn list_row(
     theme: Theme,
 ) -> El {
     let right = (!right.is_empty()).then(|| {
-        text(lc(right)).font(FONT_MICRO).color(if selected {
-            theme.inverse
-        } else {
-            theme.secondary
-        })
+        text(lc(right))
+            .font(FONT_MICRO)
+            .color(if selected {
+                theme.inverse
+            } else {
+                theme.secondary
+            })
+            .truncate()
     });
-    let mut side = el().w(72.0).align(Align::End);
+    let mut side = el().w(88.0).min_w(0.0).align(Align::End);
     if let Some(right) = right {
         side = side.child(right);
     }

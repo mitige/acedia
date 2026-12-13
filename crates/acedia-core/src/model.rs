@@ -150,6 +150,95 @@ impl Budget {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskMode {
+    #[default]
+    Goal,
+    Coverage,
+}
+
+impl TaskMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Goal => "goal",
+            Self::Coverage => "coverage",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "goal" => Some(Self::Goal),
+            "coverage" => Some(Self::Coverage),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrontierState {
+    #[default]
+    Untested,
+    Running,
+    VerifiedClean,
+    Vulnerable,
+    Waived,
+    OutOfScope,
+}
+
+impl FrontierState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Untested => "untested",
+            Self::Running => "running",
+            Self::VerifiedClean => "verified_clean",
+            Self::Vulnerable => "vulnerable",
+            Self::Waived => "waived",
+            Self::OutOfScope => "out_of_scope",
+        }
+    }
+
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Untested | Self::Running)
+    }
+}
+
+/// one cell of an Active-SLAM coverage frontier `(surface, risk_area, actor)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrontierCell {
+    pub surface: String,
+    pub risk_area: String,
+    #[serde(default)]
+    pub actor: String,
+    pub state: FrontierState,
+    #[serde(default)]
+    pub asset_id: Option<Id>,
+    #[serde(default)]
+    pub intent_id: Option<Id>,
+    #[serde(default)]
+    pub evidence: String,
+    #[serde(default)]
+    pub waiver_reason: String,
+    #[serde(default)]
+    pub waived_by: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+impl FrontierCell {
+    pub fn label(&self) -> String {
+        if self.actor.is_empty() {
+            format!("{} @ {}", self.risk_area, self.surface)
+        } else {
+            format!(
+                "{} @ {} [actor={}]",
+                self.risk_area, self.surface, self.actor
+            )
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: Id,
@@ -181,6 +270,12 @@ pub struct Task {
     pub end_reason: Option<String>,
     #[serde(default)]
     pub constraints: Vec<String>,
+    #[serde(default)]
+    pub mode: TaskMode,
+    #[serde(default)]
+    pub coverage_profile: String,
+    #[serde(default)]
+    pub coverage_risk_classes: Vec<String>,
 }
 
 impl Task {
@@ -213,6 +308,9 @@ impl Task {
             updated_at: stamp,
             end_reason: None,
             constraints: Vec::new(),
+            mode: TaskMode::Goal,
+            coverage_profile: String::new(),
+            coverage_risk_classes: Vec::new(),
         }
     }
 }
@@ -436,6 +534,8 @@ pub enum FindingStatus {
     Fixed,
     FalsePositive,
     RetestFailed,
+    Duplicate,
+    Ignored,
 }
 
 impl FindingStatus {
@@ -447,7 +547,13 @@ impl FindingStatus {
             Self::Fixed => "fixed",
             Self::FalsePositive => "false_positive",
             Self::RetestFailed => "retest_failed",
+            Self::Duplicate => "duplicate",
+            Self::Ignored => "ignored",
         }
+    }
+
+    pub fn is_dismissed(self) -> bool {
+        matches!(self, Self::FalsePositive | Self::Duplicate | Self::Ignored)
     }
 }
 
@@ -1215,6 +1321,12 @@ pub struct Workspace {
     pub outcomes: Vec<TaskOutcome>,
     #[serde(default)]
     pub conversation: Vec<ConversationMessage>,
+    #[serde(default)]
+    pub question_tickets: BTreeMap<Id, crate::hypothesis::QuestionTicket>,
+    #[serde(default)]
+    pub human_insights: Vec<crate::hypothesis::HumanInsight>,
+    #[serde(default)]
+    pub frontier: BTreeMap<Id, Vec<FrontierCell>>,
 }
 
 /// A queued edit carries no titles or private scope data. A task may make

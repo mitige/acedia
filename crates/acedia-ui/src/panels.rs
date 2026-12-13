@@ -29,7 +29,7 @@ pub(crate) fn panel_body<S: UiHostState>(
         PanelKind::Models => models::<S>(state, theme),
         PanelKind::Assets => assets::<S>(state, theme),
         PanelKind::Workspace => workspace::<S>(state, theme),
-        PanelKind::Integrations => integrations(state, theme),
+        PanelKind::Integrations => integrations::<S>(state, theme),
         PanelKind::Approvals => approvals::<S>(state, theme),
         PanelKind::Browser => browser::<S>(state, theme),
         PanelKind::Reports => reports::<S>(state, theme),
@@ -76,8 +76,8 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
             })
         })
         .map(|r| r.target);
-    // "add intent" opens a form for the operator's own direction. it is no
-    // longer a placeholder and no longer queues one without text.
+    // "add intent" toggles a form for the operator's own direction and target.
+    // it is never a placeholder and never queues a blank intent.
     let add_intent = match queue {
         Some(target) => action::<S>(
             chip(
@@ -86,7 +86,13 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
                 state.intent_form.form.open,
                 theme,
             ),
-            move |state| state.open_intent_form(target),
+            move |state| {
+                if state.intent_form.form.open {
+                    state.intent_form.close();
+                } else {
+                    state.open_intent_form(target);
+                }
+            },
         ),
         None => disabled_chip("task-queue-intent", "add intent", theme),
     };
@@ -143,58 +149,81 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
     if let Some(error) = state.task_error.as_ref().or(state.workspace_error.as_ref()) {
         content = content.child(body_text(error, theme));
     }
-    // the engine switch stays near the top: on a populated task the end of
-    // this panel scrolls away.
-    // the status sentence wraps below its button: beside it, the sentence
-    // is cut off at the edge of a narrow panel.
+    // engine, budget and capture controls stay in one compact row near the top:
+    // on a populated task the end of this panel scrolls away.
     let engine_status = if state.engine_on {
         "engine running: every running task advances until it is paused, settled or out of budget."
     } else {
         "engine idle: no model is called. start a task or run the engine to let the planner and workers work."
     };
-    content = content.child(hairline(theme)).child(action::<S>(
-        chip(
-            "engine-toggle",
-            if state.engine_on {
-                "stop engine"
-            } else {
-                "run engine"
+    let budget_button = match review {
+        Some(_) => action::<S>(
+            chip(
+                "task-budget",
+                "change budget",
+                state.budget_form.form.open,
+                theme,
+            ),
+            move |s| {
+                if s.budget_form.form.open {
+                    s.budget_form.close();
+                    return;
+                }
+                let selected = selected_task_id(s);
+                if let Some(review) = selected.and_then(|id| s.project.task_review(id))
+                    && let Some(task) = selected.and_then(|id| s.project.tasks.get(&id))
+                {
+                    s.open_budget_form(
+                        review,
+                        task.budget.max_tokens.max(1),
+                        task.budget.max_turns.max(1),
+                    );
+                }
             },
-            state.engine_on,
-            theme,
         ),
-        |state| {
-            let next = !state.engine_on;
-            state.pending_ops.push(UiOp::Engine(next));
-        },
-    ));
-    content = content.child(body_text(engine_status, theme));
-    // the budget control stays near the top with the engine switch: below
-    // the task details it would sit outside a default panel.
-    content = content.child(action::<S>(
-        chip(
-            "task-budget",
-            "change budget",
-            state.budget_form.form.open,
-            theme,
-        ),
-        move |s| {
-            if s.budget_form.form.open {
-                s.budget_form.close();
-                return;
-            }
-            let selected = selected_task_id(s);
-            if let Some(review) = selected.and_then(|id| s.project.task_review(id))
-                && let Some(task) = selected.and_then(|id| s.project.tasks.get(&id))
-            {
-                s.open_budget_form(
-                    review,
-                    task.budget.max_tokens.max(1),
-                    task.budget.max_turns.max(1),
-                );
-            }
-        },
-    ));
+        None => disabled_chip("task-budget", "change budget", theme),
+    };
+    content = content
+        .child(
+            row()
+                .gap(5.0)
+                .flex_wrap()
+                .child(action::<S>(
+                    chip(
+                        "engine-toggle",
+                        if state.engine_on {
+                            "stop engine"
+                        } else {
+                            "run engine"
+                        },
+                        state.engine_on,
+                        theme,
+                    ),
+                    |state| {
+                        let next = !state.engine_on;
+                        state.pending_ops.push(UiOp::Engine(next));
+                    },
+                ))
+                .child(action::<S>(
+                    chip(
+                        "task-capture",
+                        if state.capture_enabled {
+                            "stop capture"
+                        } else {
+                            "start capture"
+                        },
+                        state.capture_enabled,
+                        theme,
+                    ),
+                    |state| {
+                        let next = !state.capture_enabled;
+                        state.capture_enabled = next;
+                        state.pending_ops.push(UiOp::SwitchCapture(next));
+                    },
+                ))
+                .child(budget_button),
+        )
+        .child(body_text(engine_status, theme));
     if state.budget_form.form.open {
         content = content.child(forms::budget_form::<S>(state, theme));
     }
@@ -225,7 +254,7 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
         content = content
             .child(forms::intent_form::<S>(state, theme))
             .child(body_text(
-                "the worker receives this text as its task. name the target inside it.",
+                "the worker receives the summary, target and details as its task.",
                 theme,
             ));
     }
@@ -419,7 +448,6 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
                 },
                 theme,
             ))
-            .child(gate_toggle)
             .child(key_value(
                 "turbo",
                 if task.turbo {
@@ -429,7 +457,13 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
                 },
                 theme,
             ))
-            .child(turbo_toggle)
+            .child(
+                row()
+                    .gap(5.0)
+                    .flex_wrap()
+                    .child(gate_toggle)
+                    .child(turbo_toggle),
+            )
             .child(key_value(
                 "capture proxy",
                 state
@@ -737,10 +771,6 @@ fn exploration<S: UiHostState>(state: &AppState, width: f32, theme: Theme) -> ru
         .filter(|node| node.status.is_open_direction())
         .collect();
     directions.sort_by_key(|node| node.created_at);
-    directions.truncate(8);
-    if directions.is_empty() {
-        // nothing to control: skip the buttons and their optional review.
-    }
     directions.truncate(8);
     if !directions.is_empty() {
         result = result.child(text("open directions").font(FONT_MICRO).color(theme.muted));
@@ -1329,12 +1359,18 @@ fn agents<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
             "claims one intent",
             task.map(|task| {
                 if task.llm_rotate {
-                    "rotates the chain per intent".to_owned()
+                    "rotates chain".to_owned()
                 } else {
                     "ordered failover".to_owned()
                 }
             })
             .unwrap_or_else(|| "select a task".into()),
+        ),
+        (
+            "main agent",
+            "task conversation",
+            task.map(|_| "chat panel".to_owned())
+                .unwrap_or_else(|| "select a task".into()),
         ),
     ]
     .into_iter()
@@ -1514,7 +1550,7 @@ fn agents<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
         }
     }
     content = content.child(body_text(
-        "the goals, main agent, retester, auto and pentest roles of the upstream application do not run here. a planner opens directions and workers execute them.",
+        "the goals, retester, auto and pentest roles of the upstream application do not run here. a planner opens directions, workers execute them, and the main agent answers in chat.",
         theme,
     ));
     content
@@ -1777,14 +1813,38 @@ fn assets<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
     let add_scope = match review {
         Some(review) => action::<S>(
             chip("assets-add", "add scope", state.scope_form.form.open, theme),
-            move |state| state.open_scope_form(review),
+            move |state| {
+                if state.scope_form.form.open {
+                    state.scope_form.close();
+                } else {
+                    state.open_scope_form(review);
+                }
+            },
         ),
         None => disabled_chip("assets-add", "add scope", theme),
     };
-    let mut content = col()
-        .gap(9.0)
-        .child(row().gap(5.0).flex_wrap().child(add_scope))
-        .child(hairline(theme));
+    let task_target = task_id
+        .filter(|_| state.workspace_error.is_none())
+        .and_then(|id| state.project.task_target(id));
+    let mut actions = row().gap(5.0).flex_wrap().child(add_scope);
+    if state.nuclei_configured {
+        let scan_button = match task_target {
+            Some(target) => action::<S>(
+                chip("assets-nuclei-scan", "queue nuclei scan", false, theme),
+                move |state| {
+                    state.pending_ops.push(UiOp::QueueDirectedIntent {
+                        target,
+                        summary: "nuclei scan on in-scope assets".into(),
+                        target_hint: None,
+                        body: "run nuclei_scan with assets: true and mode: \"tech\" first, then mode: \"targeted\" (auto_tags: true) using observed stack tags; verify every match with recorded http requests before report_finding.".into(),
+                    });
+                },
+            ),
+            None => disabled_chip("assets-nuclei-scan", "queue nuclei scan", theme),
+        };
+        actions = actions.child(scan_button);
+    }
+    let mut content = col().gap(9.0).child(actions).child(hairline(theme));
     // how much of the scope was examined and what is still open. the line
     // is built again from the recorded verdicts each time it is drawn, and
     // it never says that a target is clean.
@@ -1862,11 +1922,15 @@ fn assets<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
         ));
     }
     for asset in visible.iter().take(200) {
-        content = content.child(key_value(
-            &format!("{:?}", asset.kind).to_lowercase().replace('_', " "),
-            asset_label(&asset.value),
-            theme,
-        ));
+        let kind_label = match asset.kind {
+            acedia_core::AssetKind::RootDomain => "root domain",
+            acedia_core::AssetKind::Ip => "ip",
+            acedia_core::AssetKind::Subdomain => "subdomain",
+            acedia_core::AssetKind::App => "app",
+            acedia_core::AssetKind::Service => "service",
+            acedia_core::AssetKind::Endpoint => "endpoint",
+        };
+        content = content.child(key_value(kind_label, asset_label(&asset.value), theme));
     }
     if visible.is_empty() && refused.is_none() {
         content = content.child(no_data("assets are deduplicated by company, type and normalized value. agents submit observations instead of choosing identity keys.", theme));
@@ -1904,7 +1968,7 @@ fn workspace<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
         .child(action::<S>(chip("workspace-reports", "open reports", false, theme), |s| s.show_panel(PanelKind::Reports)))
 }
 
-fn integrations(state: &AppState, theme: Theme) -> rune::El {
+fn integrations<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
     let mut content = col().gap(9.0);
     for (index, (name, description, ready)) in [
         (
@@ -1927,14 +1991,21 @@ fn integrations(state: &AppState, theme: Theme) -> rune::El {
     .into_iter()
     .enumerate()
     {
-        content = content.child(list_row(
+        let row = list_row(
             &format!("integration-{index}"),
             name,
             description,
             if ready { "configured" } else { "optional" },
             false,
             theme,
-        ));
+        );
+        if name == "nuclei" {
+            content = content.child(action::<S>(row, |state| {
+                state.show_panel(PanelKind::Settings);
+            }));
+        } else {
+            content = content.child(row);
+        }
     }
     content.child(hairline(theme)).child(body_text("optional sidecars are never required for the desktop to start. disabled connectors return a clear capability error.", theme))
 }
@@ -1995,25 +2066,37 @@ fn decisions(state: &AppState, mut content: rune::El, theme: Theme) -> rune::El 
 fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
     use acedia_core::ApprovalDecision;
     let history = state.approval_history;
+    let showing_decisions = state.approval_decisions;
     let mut content = col().gap(12.0).child(
         row()
             .gap(6.0)
             .flex_wrap()
             .child(action::<S>(
-                chip("approvals-pending", "pending", !history, theme),
-                |s| s.approval_history = false,
-            ))
-            .child(action::<S>(
-                chip("approvals-history", "history", history, theme),
-                |s| s.approval_history = true,
+                chip(
+                    "approvals-pending",
+                    "pending",
+                    !history && !showing_decisions,
+                    theme,
+                ),
+                |s| {
+                    s.approval_history = false;
+                    s.approval_decisions = false;
+                },
             ))
             .child(action::<S>(
                 chip(
-                    "approvals-decisions",
-                    "decisions",
-                    state.approval_decisions,
+                    "approvals-history",
+                    "history",
+                    history && !showing_decisions,
                     theme,
                 ),
+                |s| {
+                    s.approval_history = true;
+                    s.approval_decisions = false;
+                },
+            ))
+            .child(action::<S>(
+                chip("approvals-decisions", "decisions", showing_decisions, theme),
                 |s| s.approval_decisions = !s.approval_decisions,
             ))
             .child(action::<S>(
@@ -2121,8 +2204,38 @@ fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
             let mut controls = row().gap(6.0).flex_wrap();
             if let Some(detail) = &approval.text {
                 item = item.child(text(lc(detail)).font(FONT_BODY).color(theme.ink).wrap());
+                if question {
+                    let answer_edit = state.question_answers.get(&id).cloned().unwrap_or_default();
+                    item = item.child(
+                        rune::text_input(&answer_edit, FONT_MONO)
+                            .single_line()
+                            .key(format!("question-answer-{id}"))
+                            .label("operator answer")
+                            .w_full()
+                            .h(30.0)
+                            .px(8.0)
+                            .py(6.0)
+                            .radius(5.0)
+                            .fill(theme.alt)
+                            .border(
+                                1.0,
+                                if answer_edit.focused {
+                                    theme.focus
+                                } else {
+                                    theme.border
+                                },
+                            )
+                            .color(theme.ink)
+                            .placeholder("optional answer for the worker", theme.secondary)
+                            .on_edit(move |host: &mut S| {
+                                host.ui_mut().question_answers.entry(id).or_default()
+                            }),
+                    );
+                }
                 let label = if question {
                     "release intent"
+                } else if approval.command {
+                    "allow once"
                 } else if approval.subject == "company scope" {
                     "add to company scope"
                 } else {
@@ -2131,10 +2244,22 @@ fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                 controls = controls.child(action::<S>(
                     chip(&format!("approval-allow-{id}"), label, false, theme),
                     move |s| {
-                        s.pending_ops.push(UiOp::Decide {
-                            review,
-                            allow: true,
-                        })
+                        let answer = question
+                            .then(|| {
+                                s.question_answers
+                                    .get(&id)
+                                    .map(|edit| edit.text.trim().to_owned())
+                                    .filter(|text| !text.is_empty())
+                            })
+                            .flatten();
+                        if let Some(answer) = answer {
+                            s.pending_ops.push(UiOp::AnswerQuestion { review, answer });
+                        } else {
+                            s.pending_ops.push(UiOp::Decide {
+                                review,
+                                allow: true,
+                            });
+                        }
                     },
                 ));
                 // a command can also be allowed for good. the rule holds the
@@ -2338,10 +2463,54 @@ fn settings<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
             row()
                 .gap(5.0)
                 .flex_wrap()
-                .child(chip("noise-off", "off", false, theme))
-                .child(chip("noise-quiet", "quiet", true, theme))
-                .child(chip("noise-balanced", "balanced", false, theme))
-                .child(chip("noise-aggressive", "aggressive", false, theme)),
+                .child(action::<S>(
+                    chip(
+                        "settings-noise-off",
+                        "off",
+                        state.noise == acedia_net::NoiseProfile::Off,
+                        theme,
+                    ),
+                    |s| {
+                        s.pending_ops
+                            .push(UiOp::SetNoise(acedia_net::NoiseProfile::Off))
+                    },
+                ))
+                .child(action::<S>(
+                    chip(
+                        "settings-noise-quiet",
+                        "quiet",
+                        state.noise == acedia_net::NoiseProfile::Quiet,
+                        theme,
+                    ),
+                    |s| {
+                        s.pending_ops
+                            .push(UiOp::SetNoise(acedia_net::NoiseProfile::Quiet))
+                    },
+                ))
+                .child(action::<S>(
+                    chip(
+                        "settings-noise-balanced",
+                        "balanced",
+                        state.noise == acedia_net::NoiseProfile::Balanced,
+                        theme,
+                    ),
+                    |s| {
+                        s.pending_ops
+                            .push(UiOp::SetNoise(acedia_net::NoiseProfile::Balanced))
+                    },
+                ))
+                .child(action::<S>(
+                    chip(
+                        "settings-noise-aggressive",
+                        "aggressive",
+                        state.noise == acedia_net::NoiseProfile::Aggressive,
+                        theme,
+                    ),
+                    |s| {
+                        s.pending_ops
+                            .push(UiOp::SetNoise(acedia_net::NoiseProfile::Aggressive))
+                    },
+                )),
         );
     for (label, level) in [
         ("quiet", "2/s  burst 4  one in flight"),
@@ -2350,11 +2519,35 @@ fn settings<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
     ] {
         content = content.child(key_value(label, level, theme));
     }
-    content = content.child(hairline(theme)).child(key_value(
-        "request pacing",
-        "off in this build",
-        theme,
-    ));
+    content = content
+        .child(hairline(theme))
+        .child(key_value("request pacing", state.noise.label(), theme))
+        .child(key_value(
+            "capture proxy",
+            state
+                .capture_proxy
+                .map(|address| address.to_string())
+                .as_deref()
+                .unwrap_or("off"),
+            theme,
+        ))
+        .child(action::<S>(
+            chip(
+                "settings-capture",
+                if state.capture_enabled {
+                    "stop capture"
+                } else {
+                    "start capture"
+                },
+                state.capture_enabled,
+                theme,
+            ),
+            |s| {
+                let next = !s.capture_enabled;
+                s.capture_enabled = next;
+                s.pending_ops.push(UiOp::SwitchCapture(next));
+            },
+        ));
     // the execution backend is an explicit operator choice. it stays
     // disabled, and every agent command fails closed, until it is made.
     let mut backends = row().gap(5.0).flex_wrap();
@@ -2397,28 +2590,61 @@ fn settings<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
             },
             theme,
         ));
+    if let Some(config) = state.nuclei_stored.as_ref() {
+        content = content.child(key_value(
+            "nuclei limits",
+            &format!(
+                "{} req/s, {} concurrent",
+                config.rate_limit, config.concurrency
+            ),
+            theme,
+        ));
+    }
     if state.nuclei_form.open {
         content = content.child(forms::nuclei_form::<S>(state, theme));
     } else {
-        content = content.child(action::<S>(
-            chip(
-                "nuclei-configure",
-                if state.nuclei_configured {
-                    "change paths"
-                } else {
-                    "configure"
+        let mut nuclei_buttons = row()
+            .gap(5.0)
+            .flex_wrap()
+            .child(action::<S>(
+                chip(
+                    "nuclei-configure",
+                    if state.nuclei_configured {
+                        "change paths"
+                    } else {
+                        "configure"
+                    },
+                    false,
+                    theme,
+                ),
+                |state| {
+                    state.open_nuclei_form();
+                    if let Some(config) = state.nuclei_stored.clone() {
+                        state.nuclei_form.fields[0].text = config.program.display().to_string();
+                        state.nuclei_form.fields[1].text = config.templates.display().to_string();
+                        state.nuclei_form.fields[2].text = config.rate_limit.to_string();
+                        state.nuclei_form.fields[3].text = config.concurrency.to_string();
+                    }
                 },
-                false,
-                theme,
-            ),
-            |state| {
-                state.open_nuclei_form();
-                if let Some(config) = state.nuclei_stored.clone() {
-                    state.nuclei_form.fields[0].text = config.program.display().to_string();
-                    state.nuclei_form.fields[1].text = config.templates.display().to_string();
-                }
-            },
-        ));
+            ))
+            .child(action::<S>(
+                chip("nuclei-detect", "detect installed", false, theme),
+                |state| {
+                    state.pending_ops.push(UiOp::DetectNuclei);
+                },
+            ));
+        if state.nuclei_configured {
+            nuclei_buttons = nuclei_buttons.child(action::<S>(
+                chip("nuclei-clear", "clear", false, theme),
+                |state| {
+                    state.pending_ops.push(UiOp::SaveNuclei(None));
+                },
+            ));
+        }
+        content = content.child(nuclei_buttons);
+        if let Some(notice) = &state.nuclei_form.notice {
+            content = content.child(body_text(notice, theme));
+        }
     }
     content = content.child(body_text(
         "the scanner needs agent execution, a running capture and these two paths. it scans only targets an allow rule names, and never downloads the program or its templates.",

@@ -594,3 +594,237 @@ async fn an_oversized_output_is_not_ingested_and_covers_nothing() {
         65 * 1024 * 1024 + 1
     );
 }
+
+#[tokio::test]
+async fn nuclei_scan_couples_rate_and_concurrency_to_active_noise_profile() {
+    use acedia_net::{NoiseGovernor, NoiseProfile, ScopedHttpClient};
+    let mut scan = Scan::new("exit 0");
+    std::fs::write(scan.home.join("fixture-output.jsonl"), "").unwrap();
+    let http = ScopedHttpClient::new(NoiseGovernor::new(NoiseProfile::Quiet)).unwrap();
+    scan.runtime = scan.runtime.clone().with_http(http);
+    let result = scan.scan(json!({"targets": ["http://127.0.0.1/"]})).await;
+    assert!(result.ok, "{}", result.output);
+    let value = data(&result.output);
+    assert_eq!(value["noise_profile"], "quiet");
+    assert_eq!(value["effective_rate_limit"], 2);
+    assert_eq!(value["effective_concurrency"], 1);
+    let argv = scan.lines("argv.log");
+    let flag_value = |flag: &str| {
+        argv.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].clone())
+    };
+    assert_eq!(flag_value("-rl").as_deref(), Some("2"));
+    assert_eq!(flag_value("-c").as_deref(), Some("1"));
+    assert_eq!(flag_value("-bs").as_deref(), Some("1"));
+    assert_eq!(flag_value("-mhe").as_deref(), Some("20"));
+    assert_eq!(flag_value("-timeout").as_deref(), Some("5"));
+    assert_eq!(flag_value("-retries").as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn nuclei_scan_canonicalizes_default_ports_fragments_and_selection_order_for_memo() {
+    let scan = Scan::new("exit 0");
+    std::fs::write(scan.home.join("fixture-output.jsonl"), "").unwrap();
+    let first = scan
+        .scan(json!({
+            "targets": ["http://127.0.0.1:80/#section", "https://example.test:443/app#top"],
+            "severity": "high,critical",
+            "tags": "tech,exposure,tech"
+        }))
+        .await;
+    assert!(first.ok, "{}", first.output);
+    let value = data(&first.output);
+    assert_eq!(
+        value["targets"],
+        json!(["http://127.0.0.1/", "https://example.test/app"])
+    );
+    assert_eq!(
+        value["selection"],
+        "severity:critical,high;tags:exposure,tech"
+    );
+    assert_eq!(scan.lines("runs.log").len(), 1);
+    // same targets and equivalent unordered filters hit the one-day memo.
+    let second = scan
+        .scan(json!({
+            "targets": ["http://127.0.0.1/", "https://example.test/app"],
+            "severity": "critical,high",
+            "tags": "exposure,tech"
+        }))
+        .await;
+    assert!(second.ok, "{}", second.output);
+    let value = data(&second.output);
+    assert_eq!(value["targets"], json!([]));
+    assert_eq!(
+        value["skipped_recent"],
+        json!(["http://127.0.0.1/", "https://example.test/app"])
+    );
+    assert_eq!(scan.lines("runs.log").len(), 1);
+}
+
+#[tokio::test]
+async fn nuclei_scan_derives_tech_tags_prioritizes_matches_and_feeds_discovered_endpoints() {
+    use acedia_core::model::ExplorationNode;
+    use acedia_net::Exchange;
+    use acedia_net::traffic::CapturedBody;
+    let scan = Scan::new("exit 0");
+    scan.asset(AssetKind::Ip, "127.0.0.1");
+    // record a task fact and an HTTP response header carrying stack fingerprints.
+    {
+        let mut ws = scan.workspace.write();
+        let fact = ExplorationNode::new(
+            scan.task,
+            NodeKind::Fact,
+            "spring actuator detected behind nginx",
+            "observed nginx reverse proxy and /actuator/health",
+        );
+        ws.insert_node(fact).unwrap();
+    }
+    let exchange = Exchange {
+        id: Id::new_v4(),
+        task_id: Some(scan.task),
+        session_id: None,
+        source: "http_tool".into(),
+        created_at: acedia_core::now(),
+        method: "GET".into(),
+        url: "http://127.0.0.1/".into(),
+        request_headers: Vec::new(),
+        request_body: CapturedBody::new(Vec::new()),
+        response_status: Some(200),
+        response_headers: vec![("X-Powered-By".into(), "PHP/8.2".into())],
+        response_body: CapturedBody::new(Vec::new()),
+        duration_ms: 5,
+        parent_id: None,
+        labels: Default::default(),
+        sequence: 0,
+    };
+    scan.runtime
+        .traffic
+        .as_ref()
+        .unwrap()
+        .insert(exchange)
+        .unwrap();
+
+    // phase 1: tech fingerprinting preset.
+    std::fs::write(scan.home.join("fixture-output.jsonl"), "").unwrap();
+    let tech = scan
+        .scan(json!({"targets": ["http://127.0.0.1/"], "mode": "tech"}))
+        .await;
+    assert!(tech.ok, "{}", tech.output);
+    let value = data(&tech.output);
+    assert_eq!(value["mode"], "tech");
+    assert_eq!(
+        value["selection"],
+        "severity:critical,high,info,low,medium;tags:exposure,misconfig,tech"
+    );
+
+    // phase 2: targeted pass derives stack tags, deduplicates & sorts matches by
+    // severity, and feeds newly discovered non-root endpoints into company assets.
+    std::fs::write(
+        scan.home.join("fixture-output.jsonl"),
+        concat!(
+            "{\"template-id\":\"info-banner\",\"matched-at\":\"http://127.0.0.1/\",\"info\":{\"name\":\"banner\",\"severity\":\"info\"}}\n",
+            "{\"template-id\":\"spring-actuator-env\",\"matched-at\":\"http://127.0.0.1/actuator/env\",\"info\":{\"name\":\"actuator env\",\"severity\":\"critical\"}}\n",
+            "{\"template-id\":\"spring-actuator-env\",\"matched-at\":\"http://127.0.0.1/actuator/env\",\"info\":{\"name\":\"actuator env dup\",\"severity\":\"critical\"}}\n",
+            "{\"template-id\":\"nginx-status\",\"matched-at\":\"http://127.0.0.1/nginx_status\",\"info\":{\"name\":\"nginx status\",\"severity\":\"high\"}}\n"
+        ),
+    )
+    .unwrap();
+    let targeted = scan
+        .scan(json!({"targets": ["http://127.0.0.1/"], "mode": "targeted"}))
+        .await;
+    assert!(targeted.ok, "{}", targeted.output);
+    let value = data(&targeted.output);
+    assert_eq!(value["mode"], "targeted");
+    let derived: Vec<String> = value["derived_tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    assert!(derived.contains(&"nginx".to_owned()), "{derived:?}");
+    assert!(derived.contains(&"springboot".to_owned()), "{derived:?}");
+    assert!(derived.contains(&"php".to_owned()), "{derived:?}");
+    let items = value["items"].as_array().unwrap();
+    // duplicate (spring-actuator-env, /actuator/env) removed; sorted critical > high > info.
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items[0]["severity"], "critical");
+    assert_eq!(items[1]["severity"], "high");
+    assert_eq!(items[2]["severity"], "info");
+    assert_eq!(
+        value["verify_next"],
+        json!([
+            "http://127.0.0.1/actuator/env",
+            "http://127.0.0.1/nginx_status",
+            "http://127.0.0.1/"
+        ])
+    );
+    assert_eq!(value["discovered_assets"], 2);
+    let company_id = scan.workspace.read().tasks[&scan.task].company_id;
+    let assets: Vec<String> = scan
+        .workspace
+        .read()
+        .assets
+        .values()
+        .filter(|a| a.company_id == company_id)
+        .map(|a| a.value.clone())
+        .collect();
+    assert!(
+        assets.contains(&"http://127.0.0.1/actuator/env".to_owned()),
+        "{assets:?}"
+    );
+    assert!(
+        assets.contains(&"http://127.0.0.1/nginx_status".to_owned()),
+        "{assets:?}"
+    );
+    // root url did not create a redundant asset alongside existing 127.0.0.1 IP asset.
+    assert!(
+        !assets.contains(&"http://127.0.0.1/".to_owned()),
+        "{assets:?}"
+    );
+}
+
+#[test]
+fn nuclei_discover_finds_local_binary_and_templates_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    let home = dir.path().join("home");
+    let templates = dir.path().join("custom-templates");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(home.join(".config/nuclei")).unwrap();
+    std::fs::create_dir_all(&templates).unwrap();
+    let bin = bin_dir.join("nuclei");
+    std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        home.join(".config/nuclei/.templates-config.json"),
+        json!({"nuclei-templates-directory": templates.display().to_string()}).to_string(),
+    )
+    .unwrap();
+    let found =
+        NucleiConfig::discover_with(Some(bin_dir.to_str().unwrap()), Some(&home), None, None)
+            .unwrap();
+    assert_eq!(found.program, bin);
+    assert_eq!(found.templates, templates);
+    assert_eq!(found.rate_limit, 30);
+    assert_eq!(found.concurrency, 10);
+    // missing templates gives a clear local error without any network call.
+    let empty_home = dir.path().join("empty");
+    std::fs::create_dir_all(&empty_home).unwrap();
+    let missing_tpl = NucleiConfig::discover_with(
+        Some(bin_dir.to_str().unwrap()),
+        Some(&empty_home),
+        None,
+        None,
+    );
+    assert!(
+        missing_tpl
+            .unwrap_err()
+            .contains("nuclei-templates directory")
+    );
+}

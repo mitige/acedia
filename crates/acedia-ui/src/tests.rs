@@ -247,6 +247,7 @@ fn exploration_panel_shows_the_hypothesis_tree_and_routing() {
             delta_log_odds: 1.0,
             verified: true,
             at: 0,
+            recheck_horizon_secs: None,
         },
     );
     let mut state = AppState::basic(workspace);

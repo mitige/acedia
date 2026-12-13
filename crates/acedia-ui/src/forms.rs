@@ -5,7 +5,7 @@
 use crate::state::{AppState, IntentControl, TaskRequest, UiOp};
 use crate::tokens::{FONT_LABEL, FONT_MONO, Theme};
 use crate::view::{UiHostState, action, body_text, chip, hairline};
-use acedia_core::guard::scope_pattern;
+use acedia_core::guard::{GateDecision, evaluate_scope, scope_host, scope_pattern};
 use acedia_core::{ScopeRule, TaskReview, TaskTarget};
 use acedia_runtime::NucleiConfig;
 use rune::{El, TextEdit, col, row, text, text_input};
@@ -65,8 +65,9 @@ impl AppState {
             || self.goal_form.form.editing()
             || self.chat_form.editing()
             || self.nuclei_form.editing()
-            // letters typed into the asset search are text, not shortcuts.
+            // letters typed into the asset search or operator question replies are text, not shortcuts.
             || self.asset_query.focused
+            || self.question_answers.values().any(|edit| edit.focused)
     }
 
     /// escape closes every open form and forgets what they queued.
@@ -114,7 +115,7 @@ impl AppState {
 
     pub(crate) fn open_intent_form(&mut self, target: TaskTarget) {
         self.intent_form.target = Some(target);
-        self.intent_form.form.start(2, &["", ""]);
+        self.intent_form.form.start(3, &["", "", ""]);
     }
 
     pub(crate) fn open_scope_form(&mut self, review: TaskReview) {
@@ -215,7 +216,7 @@ impl AppState {
     }
 
     pub(crate) fn open_nuclei_form(&mut self) {
-        self.nuclei_form.start(2, &["", ""]);
+        self.nuclei_form.start(4, &["", "", "30", "10"]);
     }
 
     /// the task form as a request. every rule is a host pattern the shared
@@ -308,7 +309,8 @@ impl AppState {
             return;
         }
         let summary = self.intent_form.form.text(0).trim().to_owned();
-        let body = self.intent_form.form.text(1).trim().to_owned();
+        let raw_target = self.intent_form.form.text(1).trim().to_owned();
+        let body = self.intent_form.form.text(2).trim().to_owned();
         if summary.is_empty() {
             self.intent_form.form.notice = Some("an intent needs a summary".into());
             return;
@@ -317,6 +319,60 @@ impl AppState {
             self.intent_form.form.notice = Some("the summary is limited to 500 characters".into());
             return;
         }
+        let target_hint = if raw_target.is_empty() {
+            None
+        } else {
+            if raw_target.chars().count() > 2048
+                || raw_target
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+            {
+                self.intent_form.form.notice =
+                    Some("a target is one host or url of at most 2048 characters".into());
+                return;
+            }
+            if raw_target.contains('@') {
+                self.intent_form.form.notice = Some(
+                    "targets may not carry credentials; store them with save_task_credential"
+                        .into(),
+                );
+                return;
+            }
+            let normalized = raw_target.to_lowercase();
+            let Some(host) = scope_host(&normalized).filter(|host| !host.is_empty()) else {
+                self.intent_form.form.notice =
+                    Some("enter a valid host or http/https url inside task scope".into());
+                return;
+            };
+            if let Some(task) = self.project.tasks.get(&target.id) {
+                let company_scope = self
+                    .project
+                    .companies
+                    .get(&task.company_id)
+                    .map(|company| company.scope.as_slice())
+                    .unwrap_or(&[]);
+                if evaluate_scope(company_scope, &host, true) == GateDecision::Deny {
+                    self.intent_form.form.notice =
+                        Some(format!("{host} is denied by a company scope rule"));
+                    return;
+                }
+                match evaluate_scope(&task.scope, &normalized, task.target_gate) {
+                    GateDecision::Deny => {
+                        self.intent_form.form.notice =
+                            Some(format!("{host} is denied by a task scope rule"));
+                        return;
+                    }
+                    GateDecision::Ask => {
+                        self.intent_form.form.notice = Some(format!(
+                            "{host} is outside the task scope; add an allow rule first"
+                        ));
+                        return;
+                    }
+                    GateDecision::Allow => {}
+                }
+            }
+            Some(normalized)
+        };
         if body.chars().count() > 8 * 1024 {
             self.intent_form.form.notice =
                 Some("the details are limited to 8192 characters".into());
@@ -326,6 +382,7 @@ impl AppState {
         self.pending_ops.push(UiOp::QueueDirectedIntent {
             target,
             summary,
+            target_hint,
             body,
         });
     }
@@ -377,11 +434,33 @@ impl AppState {
         }
         let program = self.nuclei_form.text(0).trim().to_owned();
         let templates = self.nuclei_form.text(1).trim().to_owned();
+        let rate_limit = match self.nuclei_form.text(2).trim() {
+            "" => 30,
+            raw => match raw.parse::<u32>() {
+                Ok(value) => value,
+                Err(_) => {
+                    self.nuclei_form.notice =
+                        Some("rate limit must be a whole number between 1 and 100".into());
+                    return;
+                }
+            },
+        };
+        let concurrency = match self.nuclei_form.text(3).trim() {
+            "" => 10,
+            raw => match raw.parse::<u32>() {
+                Ok(value) => value,
+                Err(_) => {
+                    self.nuclei_form.notice =
+                        Some("concurrency must be a whole number between 1 and 25".into());
+                    return;
+                }
+            },
+        };
         let config = NucleiConfig {
             program: PathBuf::from(&program),
             templates: PathBuf::from(&templates),
-            rate_limit: 30,
-            concurrency: 10,
+            rate_limit,
+            concurrency,
         };
         if let Err(reason) = config.validate() {
             self.nuclei_form.notice = Some(reason);
@@ -543,51 +622,133 @@ pub(crate) fn task_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
         .child(hairline(theme))
 }
 
-/// an operator direction: its summary and the details the worker receives.
+/// candidate targets an operator can pick with one click in the intent form:
+/// exact allow rules of the selected task and in-scope company assets.
+fn intent_target_choices(state: &AppState) -> Vec<String> {
+    let Some(task_id) = state
+        .intent_form
+        .target
+        .map(|t| t.id)
+        .or(state.selected_task)
+    else {
+        return Vec::new();
+    };
+    let Some(task) = state.project.tasks.get(&task_id) else {
+        return Vec::new();
+    };
+    let mut choices = Vec::new();
+    for rule in &task.scope {
+        if rule.decision != acedia_core::ScopeDecision::Allow {
+            continue;
+        }
+        let pattern = rule.pattern.trim();
+        let candidate = if let Some(url) = pattern.strip_prefix("url:") {
+            url.to_owned()
+        } else if pattern.contains('*')
+            || pattern.starts_with("cidr:")
+            || pattern.starts_with("fuzzy")
+        {
+            continue;
+        } else {
+            pattern.to_owned()
+        };
+        if !candidate.is_empty() && !choices.contains(&candidate) {
+            choices.push(candidate);
+        }
+    }
+    let mut assets: Vec<_> = state
+        .project
+        .assets
+        .values()
+        .filter(|asset| asset.company_id == task.company_id)
+        .map(|asset| asset.value.as_str())
+        .collect();
+    assets.sort();
+    for value in assets {
+        if value.contains('@') {
+            continue;
+        }
+        let clean = value
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if clean.is_empty() || choices.contains(&clean) {
+            continue;
+        }
+        if evaluate_scope(&task.scope, &clean, task.target_gate) == GateDecision::Allow {
+            choices.push(clean);
+        }
+    }
+    choices.truncate(6);
+    choices
+}
+
+/// an operator direction: its summary, optional target and details the worker receives.
 pub(crate) fn intent_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
     let form = &state.intent_form.form;
     let mut content = col().w_full().gap(8.0);
-    for (key, label, hint, single, index) in [
-        (
-            "intent-summary",
-            "summary",
-            "one sentence direction",
-            true,
-            0,
-        ),
-        (
-            "intent-details",
-            "details",
-            "the target and the bounded action to try",
-            false,
-            1,
-        ),
-    ] {
-        content = content.child(field::<S>(
-            key,
-            label,
-            hint,
-            form.fields.get(index).unwrap_or(&TextEdit::default()),
-            single,
-            theme,
-            move |state| &mut state.intent_form.form.fields[index],
-        ));
+    content = content.child(field::<S>(
+        "intent-summary",
+        "summary",
+        "one sentence direction",
+        form.fields.first().unwrap_or(&TextEdit::default()),
+        true,
+        theme,
+        |state| &mut state.intent_form.form.fields[0],
+    ));
+    content = content.child(field::<S>(
+        "intent-target",
+        "target (optional)",
+        "host or url inside task scope",
+        form.fields.get(1).unwrap_or(&TextEdit::default()),
+        true,
+        theme,
+        |state| &mut state.intent_form.form.fields[1],
+    ));
+    let choices = intent_target_choices(state);
+    if !choices.is_empty() {
+        let current = form.text(1).trim().to_lowercase();
+        let mut picks = row().gap(5.0).flex_wrap();
+        for (index, target) in choices.into_iter().enumerate() {
+            let active = current == target;
+            let chosen = target.clone();
+            picks = picks.child(action::<S>(
+                chip(&format!("intent-pick-{index}"), &target, active, theme),
+                move |state| {
+                    if let Some(slot) = state.intent_form.form.fields.get_mut(1) {
+                        slot.text.clone_from(&chosen);
+                        state.intent_form.form.notice = None;
+                    }
+                },
+            ));
+        }
+        content = content.child(picks);
     }
+    content = content.child(field::<S>(
+        "intent-details",
+        "details",
+        "bounded action to try on the target",
+        form.fields.get(2).unwrap_or(&TextEdit::default()),
+        false,
+        theme,
+        |state| &mut state.intent_form.form.fields[2],
+    ));
+    content = content.child(buttons::<S>(
+        "intent-save",
+        "add intent",
+        None,
+        AppState::queue_intent,
+        theme,
+    ));
     if let Some(notice) = notice(form, theme) {
         content = content.child(notice);
     }
-    content
-        .child(buttons::<S>(
-            "intent-save",
-            "add intent",
-            None,
-            AppState::queue_intent,
-            theme,
-        ))
-        .child(hairline(theme))
+    content.child(hairline(theme))
 }
 
-/// one allow rule for the selected task.
+/// one allow or deny rule for the selected task.
 pub(crate) fn scope_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
     let form = &state.scope_form.form;
     let mut content = col().w_full().gap(9.0);
@@ -600,9 +761,6 @@ pub(crate) fn scope_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
         theme,
         |state| &mut state.scope_form.form.fields[0],
     ));
-    if let Some(notice) = notice(form, theme) {
-        content = content.child(notice);
-    }
     // a deny rule stops a host. an allow rule that matches every host is
     // refused by the runtime; a deny rule that does stops all work.
     let decision = state.scope_form.decision;
@@ -616,19 +774,17 @@ pub(crate) fn scope_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
             move |state| state.scope_form.decision = choice,
         ));
     }
-    content = content.child(choices);
+    content = content.child(choices).child(buttons::<S>(
+        "scope-save",
+        "add rule",
+        None,
+        AppState::queue_scope,
+        theme,
+    ));
     if let Some(notice) = notice(form, theme) {
         content = content.child(notice);
     }
-    content
-        .child(buttons::<S>(
-            "scope-save",
-            "add rule",
-            None,
-            AppState::queue_scope,
-            theme,
-        ))
-        .child(hairline(theme))
+    content.child(hairline(theme))
 }
 
 /// where the operator installed nuclei and its templates.
@@ -651,6 +807,8 @@ pub(crate) fn nuclei_form<S: UiHostState>(state: &AppState, theme: Theme) -> El 
             "/absolute/path/to/nuclei-templates",
             1,
         ),
+        ("nuclei-rate", "rate limit (req/s, 1-100)", "30", 2),
+        ("nuclei-concurrency", "concurrency (1-25)", "10", 3),
     ] {
         content = content.child(field::<S>(
             key,
@@ -662,18 +820,17 @@ pub(crate) fn nuclei_form<S: UiHostState>(state: &AppState, theme: Theme) -> El 
             move |state| &mut state.nuclei_form.fields[index],
         ));
     }
+    content = content.child(buttons::<S>(
+        "nuclei-save",
+        "save",
+        None,
+        AppState::queue_nuclei,
+        theme,
+    ));
     if let Some(notice) = notice(form, theme) {
         content = content.child(notice);
     }
-    content
-        .child(buttons::<S>(
-            "nuclei-save",
-            "save",
-            None,
-            AppState::queue_nuclei,
-            theme,
-        ))
-        .child(hairline(theme))
+    content.child(hairline(theme))
 }
 
 /// a scope row of the selected task, labelled by what it does.
@@ -739,53 +896,58 @@ impl AppState {
 /// one message to the main agent of the selected task.
 pub(crate) fn chat_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
     let form = &state.chat_form;
-    let mut content = col().w_full().gap(8.0).child(field::<S>(
-        "chat-message",
-        "message",
-        "ask about the task, or name a direction to add, hold back or drop",
-        form.fields.first().unwrap_or(&TextEdit::default()),
-        false,
-        theme,
-        |state| &mut state.chat_form.fields[0],
-    ));
-    if let Some(notice) = notice(form, theme) {
-        content = content.child(notice);
-    }
-    content
+    let mut content = col()
+        .w_full()
+        .gap(8.0)
+        .child(field::<S>(
+            "chat-message",
+            "message",
+            "ask about the task, or name a direction to add, hold back or drop",
+            form.fields.first().unwrap_or(&TextEdit::default()),
+            false,
+            theme,
+            |state| &mut state.chat_form.fields[0],
+        ))
         .child(buttons::<S>(
             "chat-send",
             "send",
             None,
             AppState::queue_chat,
             theme,
-        ))
-        .child(hairline(theme))
+        ));
+    if let Some(notice) = notice(form, theme) {
+        content = content.child(notice);
+    }
+    content.child(hairline(theme))
 }
 
 /// one goal for the selected task. a settled task needs an open goal before
 /// it can be reopened.
 pub(crate) fn goal_form<S: UiHostState>(state: &AppState, theme: Theme) -> El {
     let form = &state.goal_form.form;
-    let mut content = col().w_full().gap(8.0).child(field::<S>(
-        "goal-text",
-        "goal",
-        "what this task should still establish",
-        form.fields.first().unwrap_or(&TextEdit::default()),
-        false,
-        theme,
-        |state| &mut state.goal_form.form.fields[0],
-    ));
-    if let Some(notice) = notice(form, theme) {
-        content = content.child(notice);
-    }
-    content
+    let mut content = col()
+        .w_full()
+        .gap(8.0)
+        .child(field::<S>(
+            "goal-text",
+            "goal",
+            "what this task should still establish",
+            form.fields.first().unwrap_or(&TextEdit::default()),
+            false,
+            theme,
+            |state| &mut state.goal_form.form.fields[0],
+        ))
         .child(buttons::<S>(
             "goal-save",
             "add goal",
             None,
             AppState::queue_goal,
             theme,
-        ))
+        ));
+    if let Some(notice) = notice(form, theme) {
+        content = content.child(notice);
+    }
+    content
         .child(body_text(
             "a goal is met only by a verified finding that proves it. a settled task can be reopened once it has an open goal and budget left.",
             theme,
@@ -811,17 +973,17 @@ pub(crate) fn budget_form<S: UiHostState>(state: &AppState, theme: Theme) -> El 
             move |state| &mut state.budget_form.form.fields[index],
         ));
     }
+    content = content.child(buttons::<S>(
+        "budget-save",
+        "set budget",
+        None,
+        AppState::queue_budget,
+        theme,
+    ));
     if let Some(notice) = notice(form, theme) {
         content = content.child(notice);
     }
     content
-        .child(buttons::<S>(
-            "budget-save",
-            "set budget",
-            None,
-            AppState::queue_budget,
-            theme,
-        ))
         .child(body_text(
             "the spent part is kept. a spent budget ends the task after one closing round.",
             theme,

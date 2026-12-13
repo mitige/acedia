@@ -291,6 +291,11 @@ pub enum UiOp {
         review: ApprovalReview,
         allow: bool,
     },
+    /// releases an operator question with an explicit answer text.
+    AnswerQuestion {
+        review: ApprovalReview,
+        answer: String,
+    },
     /// stores an allow rule derived from the reviewed command and allows it.
     AlwaysAllow(ApprovalReview),
     /// closes the breaker of one profile at once.
@@ -326,6 +331,7 @@ pub enum UiOp {
     QueueDirectedIntent {
         target: TaskTarget,
         summary: String,
+        target_hint: Option<String>,
         body: String,
     },
     AddScopeRule {
@@ -356,6 +362,7 @@ pub enum UiOp {
     },
     SetExecution(acedia_runtime::ExecutionChoice),
     SaveNuclei(Option<acedia_runtime::NucleiConfig>),
+    DetectNuclei,
     Engine(bool),
     SwitchCapture(bool),
     ExportReport(TaskTarget),
@@ -543,6 +550,8 @@ pub struct AppState {
     /// went well.
     pub attributions: std::collections::BTreeMap<&'static str, u64>,
     pub approval_error: Option<String>,
+    /// transient answer text typed for pending operator questions, keyed by approval id.
+    pub(crate) question_answers: std::collections::BTreeMap<Uuid, TextEdit>,
     pub selected_traffic: Option<Uuid>,
     /// the outcome of the last replay, shown in the traffic panel.
     pub traffic_notice: Option<String>,
@@ -597,6 +606,7 @@ impl AppState {
         self.scope_confirm = None;
         self.gate_confirm = false;
         self.turbo_confirm = false;
+        self.question_answers.clear();
         // Even switching back before the next poll must not revive a click.
         for op in &mut self.pending_ops {
             if matches!(
@@ -617,6 +627,7 @@ impl AppState {
                     | UiOp::ExportReport(_)
                     | UiOp::ExportFinding(_)
                     | UiOp::Decide { .. }
+                    | UiOp::AnswerQuestion { .. }
                     | UiOp::AlwaysAllow(_)
             ) {
                 *op = UiOp::SelectionChanged;
@@ -751,6 +762,7 @@ impl AppState {
             decisions: Vec::new(),
             attributions: std::collections::BTreeMap::new(),
             approval_error: None,
+            question_answers: std::collections::BTreeMap::new(),
             selected_traffic: None,
             traffic_notice: None,
             asset_query: TextEdit::default(),
@@ -955,8 +967,9 @@ impl AppState {
                     .expect("demo task target");
                 state.open_intent_form(target);
                 state.intent_form.form.fields[0].text = "probe the login form".into();
-                state.intent_form.form.fields[1].text =
-                    "request http://127.0.0.1/login and record the status line".into();
+                state.intent_form.form.fields[1].text = "http://127.0.0.1/login".into();
+                state.intent_form.form.fields[2].text =
+                    "request the login form and record the status line".into();
             }
             _ => {}
         }
@@ -1168,6 +1181,16 @@ impl AppState {
             return true;
         }
         if event.key == Key::Escape && self.cancel_forms() {
+            return true;
+        }
+        if event.key == Key::Escape && self.asset_query.focused {
+            self.asset_query.focused = false;
+            return true;
+        }
+        if event.key == Key::Escape && self.question_answers.values().any(|edit| edit.focused) {
+            for edit in self.question_answers.values_mut() {
+                edit.focused = false;
+            }
             return true;
         }
         if self.profile_form.open

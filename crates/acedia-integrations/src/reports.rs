@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use acedia_core::{Finding, FindingStatus, Id, Severity, Workspace};
+use acedia_core::{Finding, Id, Severity, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
@@ -240,7 +240,7 @@ pub fn generate_report(
             // A disposition is not the same as a verification result. Keep
             // all rows in the tabular exports; omit dismissed findings here.
             let total = findings.len();
-            findings.retain(|f| f.status != FindingStatus::FalsePositive);
+            findings.retain(|f| !f.status.is_dismissed());
             let excluded = total - findings.len();
             if excluded > 0 {
                 out.push_str(&format!("excluded after triage: {excluded}\n\n"));
@@ -450,12 +450,18 @@ mod tests {
             assert_eq!(ws, before);
             assert!(generate_finding_report(&ws, task, node).is_err());
             assert!(generate_finding_report(&ws, Id::new_v4(), id).is_err());
-            ws.findings.get_mut(&id).unwrap().status = FindingStatus::FalsePositive;
-            assert!(
-                !generate_report(&ws, task, ReportFormat::Markdown)
-                    .unwrap()
-                    .contains("Case matters")
-            );
+            for dismissed in [
+                acedia_core::FindingStatus::Duplicate,
+                acedia_core::FindingStatus::Ignored,
+                acedia_core::FindingStatus::FalsePositive,
+            ] {
+                ws.findings.get_mut(&id).unwrap().status = dismissed;
+                assert!(
+                    !generate_report(&ws, task, ReportFormat::Markdown)
+                        .unwrap()
+                        .contains("Case matters")
+                );
+            }
             assert!(
                 generate_finding_report(&ws, task, id)
                     .unwrap()

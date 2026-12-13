@@ -537,7 +537,7 @@ impl DesktopShell {
         self.sync_from_runtime();
     }
 
-    fn decide(&mut self, review: acedia_core::ApprovalReview, allow: bool) {
+    fn decide(&mut self, review: acedia_core::ApprovalReview, allow: bool, answer: Option<&str>) {
         let Some(runtime) = &self.runtime else {
             self.note("runtime_unavailable", "review approval");
             return;
@@ -553,11 +553,16 @@ impl DesktopShell {
             self.ui.approval_error = Some("selection changed; review the request again".into());
             return;
         }
-        let result = runtime.decide_reviewed(review, allow, None);
+        let result = runtime.decide_reviewed(review, allow, answer);
         self.refresh_approvals();
-        if let Err(error) = result {
-            self.ui.approval_error = Some(error.to_string());
-            self.note("runtime_error", &format!("approval: {error}"));
+        match result {
+            Ok(_) => {
+                self.ui.question_answers.remove(&review.id);
+            }
+            Err(error) => {
+                self.ui.approval_error = Some(error.to_string());
+                self.note("runtime_error", &format!("approval: {error}"));
+            }
         }
     }
 
@@ -727,6 +732,7 @@ impl DesktopShell {
                 UiOp::QueueDirectedIntent {
                     target,
                     summary,
+                    target_hint,
                     body,
                 } => self.form_op(
                     self.selected_task()
@@ -734,7 +740,12 @@ impl DesktopShell {
                         == Some(target),
                     |runtime| {
                         runtime
-                            .queue_directed_intent(target, &summary, &body)
+                            .queue_directed_intent_with_target(
+                                target,
+                                &summary,
+                                target_hint.as_deref(),
+                                &body,
+                            )
                             .map(|_| ())
                     },
                     |ui| ui.intent_form.close(),
@@ -813,6 +824,15 @@ impl DesktopShell {
                     |ui| ui.nuclei_form.close(),
                     |ui, reason| ui.nuclei_form.notice = Some(reason),
                 ),
+                UiOp::DetectNuclei => self.form_op(
+                    true,
+                    |runtime| runtime.detect_nuclei().map(|_| ()),
+                    |ui| {
+                        ui.nuclei_form.open = false;
+                        ui.nuclei_form.notice = Some("detected local nuclei installation".into());
+                    },
+                    |ui, reason| ui.nuclei_form.notice = Some(reason),
+                ),
                 UiOp::QueueIntent(target) => self.task_op(
                     self.selected_task()
                         .and_then(|id| self.ui.project.task_target(id))
@@ -826,7 +846,8 @@ impl DesktopShell {
                     |runtime| runtime.control_reviewed(review, action).map(|_| None),
                 ),
                 UiOp::RefreshApprovals => self.refresh_approvals(),
-                UiOp::Decide { review, allow } => self.decide(review, allow),
+                UiOp::Decide { review, allow } => self.decide(review, allow, None),
+                UiOp::AnswerQuestion { review, answer } => self.decide(review, true, Some(&answer)),
                 UiOp::AlwaysAllow(review) => self.always_allow(review),
                 UiOp::RecoverProfile(id) => self.recover_profile(id),
                 UiOp::SetJudge(profile) => self.ui.set_judge(self.runtime.as_ref(), profile),
@@ -1042,8 +1063,16 @@ pub fn mask_proxy_url(url: &str) -> String {
 pub fn live_state(data_dir: &Path) -> (AppState, Option<AppRuntime>) {
     match AppRuntime::open(data_dir) {
         Ok(runtime) => {
-            let mut state = AppState::basic(runtime.workspace.read().clone());
+            let project = runtime.workspace.read().clone();
+            let posture = project.target_gate_posture();
+            let mut state = AppState::basic(project);
             state.refresh_models(&runtime);
+            state.noise = runtime.noise();
+            state.posture = Ok(posture);
+            let (address, socks) = runtime.local_listeners();
+            state.capture_enabled = address.is_some();
+            state.capture_proxy = address;
+            state.socks5_proxy = socks;
             state.execution = runtime.execution_choice();
             let stored = runtime.nuclei_config();
             state.nuclei_configured = stored.is_some();

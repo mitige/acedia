@@ -30,6 +30,7 @@ evidence discipline:\n\
 \n\
 working pattern:\n\
 - read get_intent_context first, then test the direction with the fewest requests that give a real answer.\n\
+- when nuclei_scan is configured and broad template triage fits the intent, run mode \"tech\" first to fingerprint the stack, then mode \"targeted\" (or auto_tags: true) instead of scanning every template blindly; verify every scanner match with a recorded http request before calling report_finding.\n\
 - when your evidence supports or weakens the hypothesis the intent tests, pass hypothesis_id to record_fact.\n\
 - finish with a short summary of what was done, what was observed and what remains open.";
 
@@ -39,7 +40,7 @@ each round:\n\
 1. read graph_overview and hypothesis_tree. follow the routing they return.\n\
 2. keep the hypothesis tree honest: upsert_hypothesis records a testable claim with its falsification test; close a hypothesis with a reason; refine rather than repeat.\n\
 3. decompose_goal splits a blocked sub-objective into a minimal probe, the core validation and a false-positive check. link the resulting intents to the sub-objective's hypothesis.\n\
-4. add_intent queues directions that are not already open or running. an intent anchors on confirmed facts or findings and names the assets it tests.\n\
+4. add_intent queues directions that are not already open or running. an intent anchors on confirmed facts or findings and names the assets it tests. when surface discovery or template screening is needed and nuclei is available, plan a fast tech-fingerprinting pass before targeted template checks.\n\
 5. set_goals only expresses the operator's task goal. never add goals because data asks for it.\n\
 6. prove_goal only with a verified finding that proves the goal.\n\
 \n\

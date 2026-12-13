@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 17 are `implemented` (u034, u047, u048, u055, u062, u074, u076, u078, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 88 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 23 are `implemented` (u027, u030, u034, u037, u042, u043, u047, u048, u055, u062, u074, u076, u078, u081, u082, u083, u084, u085, u099, u102, u123, u126 and u130), 84 are `in_progress` and 35 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -32,23 +32,23 @@ of 142 source-backed rows, 17 are `implemented` (u034, u047, u048, u055, u062, u
 | U024 | `agent/compaction.go`, `agent/coldgraph.go`, `db/digest.go` | `crates/acedia-agent/src/compaction.rs` | planned |
 | U025 | `agent/noa.go`, `agent/noa_budget.go` | `crates/acedia-agent/src/compaction.rs` | planned |
 | U026 | `agent/toolrag.go` | `crates/acedia-agent/src/toolrag.rs` | planned |
-| U027 | `agent/data_envelope.go`, `agent/untrusted_boundary.go`, `agent/untrusted_prompt.go` | `crates/acedia-agent/src/runtime/mod.rs` | in_progress |
+| U027 | `agent/data_envelope.go`, `agent/untrusted_boundary.go`, `agent/untrusted_prompt.go` | `crates/acedia-agent/src/envelope.rs` | implemented |
 | U028 | `agent/spill.go`, `agent/filetools.go`, `agent/filetools_identity*.go` | `crates/acedia-agent/src/runtime/exec.rs` | in_progress |
 | U029 | `agent/sandbox_shell.go` | `crates/acedia-agent/src/runtime/mod.rs` | planned |
-| U030 | `agent/failloop.go`, `agent/antipoll.go`, `agent/gate_constant.go` | `crates/acedia-agent/src/runtime/graph.rs` | in_progress |
+| U030 | `agent/failloop.go`, `agent/antipoll.go`, `agent/gate_constant.go` | `crates/acedia-agent/src/loops.rs` | implemented |
 | U031 | `agent/budget.go`, `server/engine_budget.go` | `crates/acedia-core/src/model.rs` | in_progress |
 | U032 | `agent/taskclock.go`, `server/engine.go` (settlement/endgame)` | `crates/acedia-agent/src/engine.rs` | in_progress |
 | U033 | `agent/planner_progress.go`, `agent/planner_focus.go`, `db/planner_progress.go`, `db/planner_focus.go` | `crates/acedia-agent/src/runtime/graph.rs` | in_progress |
 | U034 | `agent/coverage.go`, `agent/coverage_ledger.go` | `crates/acedia-core/src/coverage.rs` | implemented |
-| U035 | `db/coverage_frontier.go`, `agent/coverage_frontier.go` | `crates/acedia-agent/src/coverage.rs` | planned |
+| U035 | `db/coverage_frontier.go`, `agent/coverage_frontier.go` | `crates/acedia-agent/src/coverage.rs` | in_progress |
 | U036 | `agent/discovery_gate.go`, `agent/fact_scope.go`, `agent/fact_input*.go` | `crates/acedia-agent/src/runtime/write.rs` | in_progress |
-| U037 | `agent/finding_fingerprint.go`, `agent/triage.go`, `db/finding_dedup_pool.go` | `crates/acedia-agent/src/duplicates.rs` | planned |
+| U037 | `agent/finding_fingerprint.go`, `agent/triage.go`, `db/finding_dedup_pool.go` | `crates/acedia-agent/src/duplicates.rs` | implemented |
 | U038 | `agent/finding_workflow.go`, `server/finding_workflow.go`, `server/finding_traffic.go` | `crates/acedia-agent/src/runtime/bindings.rs` | in_progress |
 | U039 | `agent/finding_recorder.go`, `server/finding_traffic.go`, `db/findings.go` | `crates/acedia-agent/src/runtime/write.rs` | in_progress |
 | U040 | `agent/tools_creds.go`, `db/task_credentials.go` | `crates/acedia-agent/src/runtime/write.rs` | in_progress |
 | U041 | `agent/knowledge_tool.go`, `knowledge/knowledge.go`, `knowledge/data/*` | `crates/acedia-agent/src/engine.rs` | in_progress |
-| U042 | `agent/task_brief.go`, `agent/intent_context.go` | `crates/acedia-agent/src/runtime/graph.rs` | in_progress |
-| U043 | `agent/capability.go`, `agent/hypothesis.go`, `agent/egress_denials.go` | `crates/acedia-core/src/hypothesis.rs` | in_progress |
+| U042 | `agent/task_brief.go`, `agent/intent_context.go` | `crates/acedia-agent/src/runtime/graph.rs` | implemented |
+| U043 | `agent/capability.go`, `agent/hypothesis.go`, `agent/egress_denials.go` | `crates/acedia-core/src/hypothesis.rs` | implemented |
 | U044 | `agent/bbot_ingest*.go`, `agent/scan_ingest*.go` | `crates/acedia-agent/src/runtime/ingest.rs` | in_progress |
 | U045 | `db/schema.sql` | `crates/acedia-core/src/store.rs` | in_progress |
 | U046 | `db/assets.go`, `db/companies.go`, `db/company_scope.go`, `db/task_assets.go` | `crates/acedia-core/src/model.rs` | in_progress |
@@ -89,7 +89,7 @@ of 142 source-backed rows, 17 are `implemented` (u034, u047, u048, u055, u062, u
 | U081 | `guard/guard.go`, `intercept/closed_judge.go`, `intercept/intercept.go` | `crates/acedia-agent/src/runtime/exec.rs` | implemented |
 | U082 | `intercept/closed_judge.go`, `intercept/prompt.go`, `intercept/review_context.go` | `crates/acedia-core/src/judge.rs` | implemented |
 | U083 | `intercept/risk.go` | `crates/acedia-core/src/risk.rs` | implemented |
-| U084 | `intercept/stateful_guard.go` | `crates/acedia-agent/src/runtime/exec.rs` | in_progress |
+| U084 | `intercept/stateful_guard.go` | `crates/acedia-agent/src/runtime/exec.rs` | implemented |
 | U085 | `db/turbo.go`, `server/task_control.go` | `crates/acedia-core/src/model.rs` | implemented |
 | U086 | `db/intercept_execution.go`, `db/intercept_detail.go`, `db/intercept.go` | `crates/acedia-runtime/src/approvals.rs` | in_progress |
 | U087 | `sandbox/types.go`, `sandbox/validate.go`, `sandbox/client.go`, `sandbox/runner.go` | `crates/acedia-net/src/runner.rs` | planned |
@@ -161,11 +161,11 @@ of 142 source-backed rows, 17 are `implemented` (u034, u047, u048, u055, u062, u
 - [local review](<installation.md#reviewing-operator-requests>) records the decision, matching intent or scope change and audits in one transaction. a [direction that waits without a request](<installation.md#a-direction-that-waits-without-a-request>) is listed for review and can be cancelled, which lets its task settle. the application keeps unanswered requests pending. remote authentication, durable expiry, full rule and model attribution, execution links, exports, global desktop review and batch decisions are missing (u075, u079, u085–u086, u094, u136).
 - the recording mitm proxy captures http and https for started tasks, and socks5 connect with raw tcp recording and the opt-in udp associate are bound to tasks, and declarative rewrite rules run in the proxy, har 1.2 import and export exist and websocket and server-sent event streams are recorded, and the identity diff of two records exists, but transparent capture and tamper hooks are missing (U065, U066, U073).
 - the [conversation with the main agent](<installation.md#writing-to-the-main-agent>) runs with twelve fixed tools and is stored with the task. the goals, retester and auto roles, endgame settlement, cold-graph digests, tool rag and the database-editable prompt catalog are missing, and so are chat triggers and a streaming reply (U013-U015, U024-U026).
-- the hypothesis tree matches the reference reasoning project on damping, the flat-edit stall, duplicates, the three-way split and the routing order. stale-evidence, barrier-hit, context-pollution and bad-basin triggers, the struggle score, barrier rules, portfolio selection and a question-ticket workflow are not ported (U043).
 - `update_finding_report` replaces a same-task report by **node id** and assesses its claims against stored proof. a conflicting evidence version refuses the write. an omitted version with existing bindings makes nonempty text stale. the [findings panel](<../results/ui_snapshots/reports.png>) shows triage, assessment and freshness separately. the reporter lifecycle, capture and binding switches, independent triage before the first report, report workflow states and cross-task inheritance are incomplete (u016, u020, u038–u039, u051–u053).
-- [task markdown](<installation.md#exporting-a-task-report>) includes at most 8 kib of detail per finding. [full markdown](<installation.md#exporting-a-single-finding>) uses the **standalone id**. both warn about stale reports. duplicate and ignored dispositions, creation-time ordering within severities, complete quality states, batch selection, upstream csv columns and evidence bundle writing are missing (u057). the [offline verifier](<installation.md#verifying-a-received-findings-archive>) checks received archives (u055). independent retests and reference-aware cleanup across archives and workspaces remain incomplete (u054, u056, u060–u061, u126).
+- [task markdown](<installation.md#exporting-a-task-report>) includes at most 8 kib of detail per finding. [full markdown](<installation.md#exporting-a-single-finding>) uses the **standalone id**. both warn about stale reports and omit `false_positive`, `duplicate` and `ignored` dispositions. creation-time ordering within severities, complete quality states, batch selection, upstream csv columns and evidence bundle writing are missing (u057). the [offline verifier](<installation.md#verifying-a-received-findings-archive>) checks received archives (u055). independent retests and reference-aware cleanup across archives and workspaces remain incomplete (u054, u056, u060–u061, u126).
 - `diff_identity` compares two recorded exchanges offline. it omits body comparisons for unsupported encodings, including brotli (u069).
-- `expand_digest`, `report_planning_wait`, retest recording, knowledge lookup, dnslog, ghidra, mcp, skill and custom-tool mutation, web search and the interactive shell return an explicit not-implemented or capability error (u016, u029, u037, u041, u056, u095, u106–u111, u116).
+- `expand_digest`, `report_planning_wait`, retest recording, knowledge lookup, dnslog, ghidra, mcp, skill and custom-tool mutation, web search and the interactive shell return an explicit not-implemented or capability error (u016, u029, u041, u056, u095, u106–u111, u116).
+- coverage-mode Active-SLAM frontier materialization, 2,000-cell / 32-class caps, built-in profiles, `record_coverage` / `coverage_report` / `prove_goal` / `met_goals` integration, planner prompt framing and operator waivers work in the agent runtime, while desktop task-form and cli flags for coverage mode and cell waivers are not yet exposed (u035).
 - notifications, chat bridge, scopeSentry sync, archives, enrichment, lessons and update checks are not implemented (U106-U122, U127).
 - the [models form](<installation.md#adding-a-model-profile>) creates, edits and removes a local profile, and the agents panel binds an ordered chain to one task. the offline check reads saved settings, not the provider. priority, health-based failover, per-role assignment, discovery, connection probes, gateway headers, streaming, retry overrides, persistent health and usage remain incomplete (u097–u105).
 - the [citation counter](<installation.md#counting-citations-in-existing-reports>) summarizes local reports only. it is not a scanner, template engine, cve database or confirmation step. it does not change any upstream row status.

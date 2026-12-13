@@ -71,14 +71,14 @@ impl AppRuntime {
     }
 
     pub fn queue_intent(&self, task: Id) -> Result<Id, RuntimeError> {
-        self.queue(task, None, None, "")
+        self.queue(task, None, None, "", None)
     }
 
     pub fn queue_reviewed_intent(
         &self,
         target: acedia_core::TaskTarget,
     ) -> Result<Id, RuntimeError> {
-        self.queue(target.id, Some(target), None, "")
+        self.queue(target.id, Some(target), None, "", None)
     }
 
     /// an operator direction with real text. the worker receives both lines as
@@ -87,6 +87,20 @@ impl AppRuntime {
         &self,
         target: acedia_core::TaskTarget,
         summary: &str,
+        body: &str,
+    ) -> Result<Id, RuntimeError> {
+        self.queue_directed_intent_with_target(target, summary, None, body)
+    }
+
+    /// an operator direction with an optional target host or url. when named,
+    /// the target is checked against the task and company scopes, recorded in
+    /// the direction text so the worker always receives it, and anchored to the
+    /// matching company asset.
+    pub fn queue_directed_intent_with_target(
+        &self,
+        target: acedia_core::TaskTarget,
+        summary: &str,
+        scope_target: Option<&str>,
         body: &str,
     ) -> Result<Id, RuntimeError> {
         let summary = summary.trim();
@@ -109,7 +123,50 @@ impl AppRuntime {
                 "intent text may not contain control characters".into(),
             ));
         }
-        self.queue(target.id, Some(target), Some(summary), body.trim())
+        let scope_target = scope_target.map(str::trim).filter(|raw| !raw.is_empty());
+        let normalized_target = if let Some(raw) = scope_target {
+            if raw.chars().count() > 2048
+                || raw
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+            {
+                return Err(RuntimeError::Message(
+                    "an intent target is one host or url of at most 2048 characters".into(),
+                ));
+            }
+            if raw.contains('@') {
+                return Err(RuntimeError::Message(
+                    "intent targets may not carry credentials; seal them with save_task_credential"
+                        .into(),
+                ));
+            }
+            let normalized = raw.to_lowercase();
+            let host = acedia_core::guard::scope_host(&normalized)
+                .filter(|host| !host.is_empty())
+                .ok_or_else(|| {
+                    RuntimeError::Message("an intent target must name a host or url".into())
+                })?;
+            Some((normalized, host))
+        } else {
+            None
+        };
+        let detail = match (&normalized_target, body.trim()) {
+            (Some((named, _)), "") => format!("target: {named}"),
+            (Some((named, _)), rest) if rest.to_lowercase().contains(named.as_str()) => {
+                rest.to_owned()
+            }
+            (Some((named, _)), rest) => format!("target: {named}\n{rest}"),
+            (None, rest) => rest.to_owned(),
+        };
+        self.queue(
+            target.id,
+            Some(target),
+            Some(summary),
+            &detail,
+            normalized_target
+                .as_ref()
+                .map(|(raw, host)| (raw.as_str(), host.as_str())),
+        )
     }
 
     fn queue(
@@ -118,26 +175,78 @@ impl AppRuntime {
         target: Option<acedia_core::TaskTarget>,
         summary: Option<&str>,
         body: &str,
+        scope_target: Option<(&str, &str)>,
     ) -> Result<Id, RuntimeError> {
         self.edit("desktop", "intent_queued", |ws| {
             if target.is_some() && ws.task_target(task) != target {
                 return Err(RuntimeError::SelectionChanged);
             }
             use acedia_core::TaskPhase;
-            if !ws.tasks.get(&task).is_some_and(|t| {
-                t.id == task
-                    && matches!(
-                        t.phase,
-                        TaskPhase::Draft
-                            | TaskPhase::Ready
-                            | TaskPhase::Paused
-                            | TaskPhase::Running
-                    )
-            }) {
-                return Err(RuntimeError::Message(
-                    "select a draft or active task to add an intent".into(),
-                ));
-            }
+            let (company_id, task_scope, target_gate) = ws
+                .tasks
+                .get(&task)
+                .filter(|t| {
+                    t.id == task
+                        && matches!(
+                            t.phase,
+                            TaskPhase::Draft
+                                | TaskPhase::Ready
+                                | TaskPhase::Paused
+                                | TaskPhase::Running
+                        )
+                })
+                .map(|t| (t.company_id, t.scope.clone(), t.target_gate))
+                .ok_or_else(|| {
+                    RuntimeError::Message("select a draft or active task to add an intent".into())
+                })?;
+            let anchor_asset = if let Some((raw_target, host)) = scope_target {
+                let company_scope = ws
+                    .companies
+                    .get(&company_id)
+                    .map(|company| company.scope.as_slice())
+                    .unwrap_or(&[]);
+                if acedia_core::guard::evaluate_scope(company_scope, host, true)
+                    == acedia_core::GateDecision::Deny
+                {
+                    return Err(RuntimeError::Message(format!(
+                        "{host} is denied by a company scope rule"
+                    )));
+                }
+                match acedia_core::guard::evaluate_scope(&task_scope, raw_target, target_gate) {
+                    acedia_core::GateDecision::Deny => {
+                        return Err(RuntimeError::Message(format!(
+                            "{host} is denied by a task scope rule"
+                        )));
+                    }
+                    acedia_core::GateDecision::Ask => {
+                        return Err(RuntimeError::Message(format!(
+                            "{host} is outside the task scope; add an allow rule first"
+                        )));
+                    }
+                    acedia_core::GateDecision::Allow => {}
+                }
+                let kind = if raw_target.contains("://") {
+                    AssetKind::Endpoint
+                } else if host.parse::<std::net::IpAddr>().is_ok() {
+                    AssetKind::Ip
+                } else {
+                    AssetKind::RootDomain
+                };
+                let existing = ws
+                    .assets
+                    .values()
+                    .find(|asset| asset.company_id == company_id && asset.value == raw_target)
+                    .map(|asset| asset.id);
+                Some(match existing {
+                    Some(asset_id) => asset_id,
+                    None => {
+                        ws.insert_asset(Asset::new(company_id, kind, raw_target.to_owned(), None))
+                            .0
+                    }
+                })
+            } else {
+                None
+            };
             let number = ws.task_nodes(task, NodeKind::Intent).len() + 1;
             let (title, detail) = match summary {
                 Some(summary) => {
@@ -169,6 +278,9 @@ impl AppRuntime {
             if let Some(goal) = ws.task_nodes(task, NodeKind::Goal).first().map(|n| n.id) {
                 ws.connect(goal, id, EdgeKind::Spawns)
                     .map_err(|e| RuntimeError::Message(e.to_string()))?;
+            }
+            if let Some(asset_id) = anchor_asset {
+                let _ = ws.anchor(id, asset_id);
             }
             ws.activity(Some(task), "desktop", "intent_queued", &id.to_string());
             Ok(id)

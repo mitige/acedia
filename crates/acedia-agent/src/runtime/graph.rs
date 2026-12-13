@@ -253,17 +253,78 @@ fn hypothesis_view(hypothesis: &Hypothesis) -> Value {
         "parent_ids": hypothesis.parent_ids,
         "title": hypothesis.title,
         "claim": hypothesis.claim,
+        "direction": hypothesis.direction,
         "approach": hypothesis.approach.label(),
         "edge_op": hypothesis.edge_op.label(),
         "status": hypothesis.status.label(),
         "author": hypothesis.author.label(),
         "posterior": (hypothesis.posterior * 100.0).round() / 100.0,
+        "struggle_score": (hypothesis.struggle() * 100.0).round() / 100.0,
         "verified_evidence": hypothesis.verified_evidence(),
         "evidence": hypothesis.evidence.len(),
         "flat_refinements": hypothesis.flat_refinements,
+        "barrier_flags": hypothesis.barrier_flags,
+        "counterexamples": hypothesis.counterexamples,
         "falsification_test": hypothesis.falsification_test,
         "visits": hypothesis.visits,
     })
+}
+
+pub(crate) fn is_capability_fact(node: &ExplorationNode) -> bool {
+    node.kind == NodeKind::Fact
+        && serde_json::from_str::<Value>(&node.body)
+            .ok()
+            .and_then(|v| v.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .as_deref()
+            == Some("capability")
+}
+
+/// partitions recorded capability facts for a task into held, required, and closed lists.
+pub(crate) fn capability_overview(
+    workspace: &Workspace,
+    task_id: Id,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let (mut held, mut required, mut closed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut nodes: Vec<&ExplorationNode> = workspace
+        .nodes
+        .values()
+        .filter(|node| node.task_id == task_id && node.kind == NodeKind::Fact)
+        .collect();
+    nodes.sort_by_key(|node| std::cmp::Reverse((node.created_at, node.id)));
+    for node in nodes.into_iter().take(500) {
+        let Ok(doc) = serde_json::from_str::<Value>(&node.body) else {
+            continue;
+        };
+        if doc.get("kind").and_then(Value::as_str) != Some("capability") {
+            continue;
+        }
+        let status = doc.get("status").and_then(Value::as_str).unwrap_or("held");
+        let mut entry = json!({
+            "id": node.id,
+            "holder": doc.get("holder").and_then(Value::as_str).unwrap_or_default(),
+            "verb": doc.get("verb").and_then(Value::as_str).unwrap_or_default(),
+            "object": doc.get("object").and_then(Value::as_str).unwrap_or_default(),
+            "verified": doc.get("verified").and_then(Value::as_bool).unwrap_or(false),
+        });
+        if let Some(pre) = doc
+            .get("precondition")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            entry["precondition"] = json!(pre);
+        }
+        match status {
+            "required" => required.push(entry),
+            "closed" => {
+                if let Some(reason) = doc.get("close_reason").and_then(Value::as_str) {
+                    entry["close_reason"] = json!(reason);
+                }
+                closed.push(entry);
+            }
+            _ => held.push(entry),
+        }
+    }
+    (held, required, closed)
 }
 
 fn routing_view(workspace: &Workspace, task_id: Id) -> Value {
@@ -496,7 +557,20 @@ pub(crate) fn task_brief(
             })
         })
         .collect();
-    let facts: Vec<Value> = recent(&workspace, ctx.task_id, NodeKind::Fact, BRIEF_RECENT)
+    // domain facts only: capability and egress_denial facts have dedicated sections.
+    let mut domain_facts: Vec<&ExplorationNode> = workspace
+        .nodes
+        .values()
+        .filter(|node| {
+            node.task_id == ctx.task_id
+                && node.kind == NodeKind::Fact
+                && !is_capability_fact(node)
+                && !crate::egress_denials::is_egress_denial_fact(node)
+        })
+        .collect();
+    domain_facts.sort_by_key(|node| std::cmp::Reverse((node.created_at, node.id)));
+    domain_facts.truncate(BRIEF_RECENT);
+    let facts: Vec<Value> = domain_facts
         .iter()
         .map(|node| json!({"id": node.id, "summary": node_summary(node, BRIEF_SUMMARY)}))
         .collect();
@@ -508,6 +582,29 @@ pub(crate) fn task_brief(
         .iter()
         .map(|node| trimmed_summary(&node.body, BRIEF_SUMMARY))
         .collect();
+    let (capabilities_held, capabilities_required, capabilities_closed) =
+        capability_overview(&workspace, ctx.task_id);
+    let clock = acedia_core::now();
+    let ttl = super::exec::stateful_lease_ttl();
+    let mut lease_status: Vec<Value> = runtime
+        .leases
+        .lock()
+        .iter()
+        .filter(|((task_id, _), _)| *task_id == ctx.task_id)
+        .map(|((_, host), lease)| {
+            let stale = super::exec::lease_is_stale(lease, clock, ttl);
+            json!({
+                "host": host,
+                "holder": lease.holder,
+                "holder_intent_id": lease.intent_id,
+                "age_seconds": (clock - lease.acquired_at).max(0),
+                "heartbeat_age_seconds": (clock - lease.last_heartbeat).max(0),
+                "expires_in_seconds": (lease.expires_at - clock).max(0),
+                "stale": stale,
+            })
+        })
+        .collect();
+    lease_status.sort_by_key(|row| row["host"].as_str().unwrap_or_default().to_owned());
     Ok(HandlerOutput::untrusted(json!({
         "id": task.id,
         "title": task.title,
@@ -517,7 +614,11 @@ pub(crate) fn task_brief(
         "constraints": task.constraints,
         "active_goals": goals,
         "open_and_running_intents": intents,
+        "lease_status": lease_status,
         "open_hypotheses": hypotheses,
+        "capabilities_held": capabilities_held,
+        "capabilities_required": capabilities_required,
+        "capabilities_closed": capabilities_closed,
         "last_facts": facts,
         "last_findings": findings,
         "hints": hints,
@@ -906,6 +1007,9 @@ pub(crate) fn coverage_report(
         serde_json::to_value(&ledger).map_err(|error| ToolError::Failed(error.to_string()))?;
     reply["assets"] = json!(names);
     reply["summary"] = json!(ledger.summary());
+    if let Some(frontier) = crate::coverage::frontier_summary(&workspace, ctx.task_id, 20) {
+        reply["frontier"] = serde_json::to_value(&frontier).unwrap_or(Value::Null);
+    }
     Ok(HandlerOutput::untrusted(reply))
 }
 
@@ -1185,13 +1289,15 @@ pub(crate) fn llm_profiles(
         .collect::<Vec<_>>())))
 }
 
-/// ranked hypotheses, their sub-objectives and the next-turn routing.
+/// ranked hypotheses, their sub-objectives, solve-anything metrics, portfolio
+/// recommendation, capabilities, question tickets, egress denials and routing.
 pub(crate) fn hypothesis_tree(
     runtime: &ToolRuntime,
     ctx: &ToolContext,
     args: &Value,
 ) -> Result<HandlerOutput, ToolError> {
     let goal_id = optional_id(args, "goal_id")?;
+    let strategy = text(args, "strategy").unwrap_or("mc_nest");
     let workspace = runtime.workspace.read();
     let goals: Vec<Id> = match goal_id {
         Some(goal) => vec![goal],
@@ -1208,6 +1314,29 @@ pub(crate) fn hypothesis_tree(
         .iter()
         .flat_map(|goal| objectives_view(&workspace, *goal))
         .collect();
+    let metrics = workspace.tree_metrics(ctx.task_id);
+    let recommendation = workspace.recommend_step(ctx.task_id, strategy);
+    let (cap_held, cap_required, cap_closed) = capability_overview(&workspace, ctx.task_id);
+    let denials = crate::egress_denials::collect_egress_denials(&workspace, ctx.task_id);
+    let tickets: Vec<Value> = workspace
+        .question_tickets
+        .values()
+        .filter(|t| t.task_id == ctx.task_id)
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "hypothesis_id": t.hypothesis_id,
+                "kind": t.kind.label(),
+                "status": t.status.label(),
+                "prompt": t.prompt,
+                "what_failed": t.what_failed,
+                "voi_score": t.voi_score,
+                "urgency": t.urgency,
+                "cognitive_forcing": t.cognitive_forcing,
+                "answer": t.answer,
+            })
+        })
+        .collect();
     let routing = route(workspace.routing_signals(ctx.task_id));
     Ok(HandlerOutput::read(json!({
         "hypotheses": rank_hypotheses(active.iter().copied()).into_iter().take(12).map(hypothesis_view).collect::<Vec<_>>(),
@@ -1215,12 +1344,21 @@ pub(crate) fn hypothesis_tree(
         "near_duplicates": duplicates.into_iter()
             .map(|(left, right, overlap)| json!({"left": left, "right": right, "overlap": (overlap * 100.0).round() / 100.0}))
             .collect::<Vec<_>>(),
+        "metrics": metrics,
+        "recommendation": recommendation,
+        "capabilities": {
+            "held": cap_held,
+            "required": cap_required,
+            "closed": cap_closed,
+        },
+        "question_tickets": tickets,
+        "egress_denials": crate::egress_denials::egress_denials_json(&denials),
         "routing": {
             "impasse": routing.impasse,
             "route": routing.route.label(),
             "note": match routing.route {
                 Route::Act => "plan or claim the intent that tests the highest ranked hypothesis",
-                Route::Verify => "verify strong but unproven claims before opening new directions",
+                Route::Verify => "verify strong, stale or overlapping claims before opening new directions",
                 Route::AskHuman => "an operator decision is needed: use ask_operator, then wait",
                 Route::Abstain => "the budget is nearly spent with nothing supported: settle and report honestly",
             },

@@ -248,13 +248,19 @@ enum SettingsCommand {
         #[arg(long)]
         local_development: bool,
     },
-    #[command(about = "name the installed nuclei program and its templates")]
+    #[command(about = "name or detect the installed nuclei program and its templates")]
     Nuclei {
         #[arg(long)]
         program: Option<PathBuf>,
         #[arg(long)]
         templates: Option<PathBuf>,
-        #[arg(long, conflicts_with_all = ["program", "templates"])]
+        #[arg(long, default_value_t = 30)]
+        rate_limit: u32,
+        #[arg(long, default_value_t = 10)]
+        concurrency: u32,
+        #[arg(long, conflicts_with_all = ["program", "templates", "clear"])]
+        detect: bool,
+        #[arg(long, conflicts_with_all = ["program", "templates", "detect"])]
         clear: bool,
     },
     #[command(
@@ -308,11 +314,13 @@ enum TaskCommand {
         #[arg(long)]
         objective: Option<String>,
     },
-    #[command(about = "queue an operator direction with its summary and details")]
+    #[command(about = "queue an operator direction with its summary, optional target and details")]
     Intent {
         id: uuid::Uuid,
         #[arg(long)]
         summary: String,
+        #[arg(long)]
+        target: Option<String>,
         #[arg(long)]
         details: Option<String>,
     },
@@ -741,6 +749,7 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
         TaskCommand::Intent {
             id,
             summary,
+            target: scope_target,
             details,
         } => {
             let target = runtime
@@ -748,9 +757,10 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
                 .read()
                 .task_target(id)
                 .context("select an existing task with a current company")?;
-            let node = runtime.queue_directed_intent(
+            let node = runtime.queue_directed_intent_with_target(
                 target,
                 &summary,
+                scope_target.as_deref(),
                 details.as_deref().unwrap_or(""),
             )?;
             println!("queued intent {node} on task {id}");
@@ -1265,28 +1275,47 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
         SettingsCommand::Nuclei {
             program,
             templates,
+            rate_limit,
+            concurrency,
+            detect,
             clear,
         } => {
-            let config = if clear {
-                None
+            if detect {
+                let mut config = runtime.detect_nuclei()?;
+                if rate_limit != config.rate_limit || concurrency != config.concurrency {
+                    config.rate_limit = rate_limit;
+                    config.concurrency = concurrency;
+                    runtime.set_nuclei_config(Some(config.clone()))?;
+                }
+                println!(
+                    "nuclei detected\t{}\t{}\t{} req/s\t{} concurrent",
+                    config.program.display(),
+                    config.templates.display(),
+                    config.rate_limit,
+                    config.concurrency
+                );
             } else {
-                let (Some(program), Some(templates)) = (program, templates) else {
-                    bail!("pass both --program and --templates, or --clear");
+                let config = if clear {
+                    None
+                } else {
+                    let (Some(program), Some(templates)) = (program, templates) else {
+                        bail!("pass both --program and --templates, --detect, or --clear");
+                    };
+                    Some(acedia_runtime::NucleiConfig {
+                        program,
+                        templates,
+                        rate_limit,
+                        concurrency,
+                    })
                 };
-                Some(acedia_runtime::NucleiConfig {
-                    program,
-                    templates,
-                    rate_limit: 30,
-                    concurrency: 10,
-                })
-            };
-            runtime.set_nuclei_config(config.clone())?;
-            println!(
-                "nuclei {}",
-                config.map_or("cleared".to_owned(), |config| {
-                    config.program.display().to_string()
-                })
-            );
+                runtime.set_nuclei_config(config.clone())?;
+                println!(
+                    "nuclei {}",
+                    config.map_or("cleared".to_owned(), |config| {
+                        config.program.display().to_string()
+                    })
+                );
+            }
         }
     }
     Ok(())

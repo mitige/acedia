@@ -1541,3 +1541,52 @@ fn cli_moves_traffic_between_two_homes_in_a_portable_archive() {
     let empty = empty.to_string_lossy().into_owned();
     run(&second, &["traffic", "import-archive", &empty], false);
 }
+
+#[test]
+fn cli_detects_local_nuclei_and_sets_custom_limits() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let fake_bin = root.path().join("nuclei");
+    let fake_tpl = root.path().join("templates");
+    std::fs::write(&fake_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::create_dir_all(&fake_tpl).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .env("ACEDIA_HOME", &home)
+        .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+        .env("ACEDIA_NUCLEI_BIN", &fake_bin)
+        .env("ACEDIA_NUCLEI_TEMPLATES", &fake_tpl)
+        .args([
+            "--home",
+            &home.to_string_lossy(),
+            "settings",
+            "nuclei",
+            "--detect",
+            "--rate-limit",
+            "15",
+            "--concurrency",
+            "6",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stdout} {stderr}");
+    assert!(stdout.contains("nuclei detected"), "{stdout}");
+    assert!(stdout.contains("15 req/s"), "{stdout}");
+    assert!(stdout.contains("6 concurrent"), "{stdout}");
+    let app = acedia_runtime::AppRuntime::open_with(
+        &home,
+        std::sync::Arc::new(acedia_llm::MockTransport::default()),
+    )
+    .unwrap();
+    let stored = app.nuclei_config().expect("detected config persisted");
+    assert_eq!(stored.program, fake_bin);
+    assert_eq!(stored.templates, fake_tpl);
+    assert_eq!(stored.rate_limit, 15);
+    assert_eq!(stored.concurrency, 6);
+}

@@ -56,7 +56,11 @@ fn optional(properties: Value) -> Value {
 pub fn parameters(name: &str) -> Value {
     match name {
         "graph_overview" | "task_brief" | "list_goals" | "list_companies" | "list_tasks"
-        | "list_worker_traces" | "list_llm_profiles" | "hypothesis_tree" => object(json!({}), &[]),
+        | "list_worker_traces" | "list_llm_profiles" => object(json!({}), &[]),
+        "hypothesis_tree" => optional(json!({
+            "goal_id": id("optional goal id filter"),
+            "strategy": choice(&["mc_nest", "voi", "falsify", "evolve", "resample"], "portfolio selection strategy, default mc_nest"),
+        })),
         "close_task" => object(
             json!({
                 "summary": text("what the task did and found, in at most 1200 characters"),
@@ -174,6 +178,8 @@ pub fn parameters(name: &str) -> Value {
                 "outcome": choice(&["tested", "no_issue_found", "ruled_out", "not_applicable", "follow_up"], "coverage outcome"),
                 "reason": text("required for ruled_out and not_applicable"),
                 "evidence": text("required for no_issue_found"),
+                "risk_area": text("optional coverage frontier risk class, e.g. idor_bola or authn_bypass"),
+                "actor": text("optional coverage frontier actor identity"),
             }),
             &["asset_id", "outcome"],
         ),
@@ -251,12 +257,14 @@ pub fn parameters(name: &str) -> Value {
                 "id": id("existing hypothesis id to update, close or reopen"),
                 "hypothesis": text("concise testable statement"),
                 "title": text("short title"),
+                "direction": text("normalized attack direction/endpoint pattern used to match duplicate variants"),
                 "goal_id": id("goal this hypothesis serves"),
                 "parent_ids": ids("hypotheses it refines"),
                 "approach": choice(&["surface", "access", "injection", "logic", "crypto", "configuration", "supply_chain", "human_insight"], "approach island"),
                 "edge_op": choice(&["root", "refine", "decompose", "merge", "analogy", "refute", "monster_bar", "lemma_incorporate", "human_fork", "resample_answer", "specialist_cascade"], "how it was derived"),
                 "prior": number("prior probability 0.05 to 0.95, default 0.5"),
                 "falsification_test": text("what result would refute it"),
+                "counterexample": text("record a falsifying counterexample on an existing hypothesis"),
                 "status": choice(&["open", "closed"], "hypothesis status"),
                 "close_reason": text("required when closing"),
                 "new_evidence": text("required when reopening"),
@@ -359,6 +367,8 @@ pub fn parameters(name: &str) -> Value {
         "nuclei_scan" => optional(json!({
             "targets": {"type": "array", "items": {"type": "string"}, "description": "in-scope urls or hosts, at most 64"},
             "assets": flag("scan the company assets of this task instead of listing targets"),
+            "mode": choice(&["tech", "targeted", "custom"], "scan preset: tech fingerprints stack/exposures fast; targeted derives tags from observed facts/assets/traffic; custom uses explicit filters"),
+            "auto_tags": flag("derive nuclei template tags automatically from observed stack facts, assets and response headers"),
             "severity": text("comma list such as critical,high,medium; omit for every severity"),
             "tags": text("comma list of template tags; omit for every installed template"),
             "rescan": flag("scan again targets a completed scan covered within a day"),
@@ -403,6 +413,9 @@ fn intent_item() -> Value {
             "hypothesis_id": id("hypothesis this intent tests"),
             "priority": number("0 most urgent to 10, default 5"),
             "not_before": number("unix time after which the intent may run"),
+            "consumes": ids("capability fact ids this direction relies on"),
+            "gains": {"type": "array", "items": {"type": "string"}, "description": "capabilities this direction aims to gain or verify"},
+            "wait_for_lease": flag("allow queuing a mutating direction even while a host mutation lease is active"),
             "new_evidence": text("required to reopen a closed hypothesis"),
             "reopen_reason": text("required to reopen a closed hypothesis"),
         }),

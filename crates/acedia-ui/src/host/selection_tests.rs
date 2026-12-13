@@ -2847,3 +2847,194 @@ fn fixed_temporary_names_cannot_redirect_a_layout_write() {
     assert!(!layout.is_symlink());
     assert_eq!(fs::read_to_string(layout).unwrap(), "new layout");
 }
+
+#[test]
+fn intent_form_accepts_scoped_target_quick_picks_and_refuses_out_of_scope_targets() {
+    let mut f = fixture(TaskPhase::Running);
+    // clicking add intent toggles open and closed cleanly.
+    f.click("task-queue-intent");
+    assert!(f.shell.state.ui.intent_form.form.open);
+    f.click("task-queue-intent");
+    assert!(!f.shell.state.ui.intent_form.form.open);
+    // reopen and attempt an out-of-scope target: refused cleanly and text is preserved.
+    f.epoch = 10.0;
+    f.click("task-queue-intent");
+    f.type_field("intent-summary", "check api health");
+    f.type_field("intent-target", "https://outside.invalid/health");
+    f.type_field("intent-details", "send one get request");
+    f.click("intent-save");
+    assert!(f.shell.state.ui.pending_ops.is_empty());
+    assert!(
+        f.shell
+            .state
+            .ui
+            .intent_form
+            .form
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("outside the task scope")),
+        "{:?}",
+        f.shell.state.ui.intent_form.form.notice
+    );
+    // clicking a scope target quick-pick fills the target field and clears the refusal.
+    assert!(f.shell.find("intent-pick-0").is_some());
+    f.click("intent-pick-0");
+    assert_eq!(
+        f.shell.state.ui.intent_form.form.fields[1].text,
+        "localhost"
+    );
+    assert!(f.shell.state.ui.intent_form.form.notice.is_none());
+    f.click("intent-save");
+    assert_eq!(f.shell.state.ui.pending_ops.len(), 1);
+    assert!(f.shell.state.poll_step());
+    assert!(!f.shell.state.ui.intent_form.form.open);
+    let saved = f.app.database().load_workspace("local").unwrap().unwrap();
+    let intent = saved
+        .nodes
+        .values()
+        .find(|node| node.task_id == f.first && node.kind == acedia_core::NodeKind::Intent)
+        .expect("intent stored");
+    assert_eq!(intent.title, "check api health");
+    assert!(intent.body.contains("target: localhost"), "{}", intent.body);
+    assert!(
+        intent.body.contains("send one get request"),
+        "{}",
+        intent.body
+    );
+    assert!(
+        saved.anchors.iter().any(|(node_id, asset_id)| {
+            *node_id == intent.id
+                && saved
+                    .assets
+                    .get(asset_id)
+                    .is_some_and(|asset| asset.value == "localhost")
+        }),
+        "intent must be anchored to its target asset"
+    );
+}
+
+#[test]
+fn settings_noise_buttons_capture_toggle_and_live_state_sync_work() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    // settings panel noise controls actually change the runtime noise profile.
+    f.click("ws-5");
+    assert!(f.shell.find("settings-noise-balanced").is_some());
+    let shown = f.rendered().join("\n");
+    assert!(!shown.contains("off in this build"), "{shown}");
+    f.click("settings-noise-balanced");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(f.app.noise(), acedia_runtime::NoiseProfile::Balanced);
+    // live_state picks up persisted noise immediately on a fresh launch.
+    let (reopened, _rt) = live_state(f.home.path());
+    assert_eq!(reopened.noise, acedia_runtime::NoiseProfile::Balanced);
+    // capture can be toggled directly from the tasks panel on workspace 1.
+    f.click("ws-0");
+    assert!(f.shell.find("task-capture").is_some());
+    f.click("task-capture");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.shell.state.ui.capture_enabled);
+    assert!(f.shell.state.ui.capture_proxy.is_some());
+    f.epoch = 20.0;
+    f.click("task-capture");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(!f.shell.state.ui.capture_enabled);
+}
+
+#[test]
+fn approvals_tabs_command_label_and_operator_question_answer_work() {
+    let mut f = fixture(TaskPhase::Running);
+    // create an operator question and a bash command approval on the first task.
+    let target = f.app.workspace.read().task_target(f.first).unwrap();
+    let intent_id = f
+        .app
+        .queue_directed_intent(target, "ask operator direction", "check admin route")
+        .unwrap();
+    let (question_id, command_id) = {
+        let mut ws = f.app.workspace.write();
+        let q = ws.ask_operator(intent_id, "proceed against the admin route?");
+        let cmd =
+            acedia_core::Approval::pending(f.first, "bash", "curl http://localhost/admin", 20);
+        let cid = cmd.id;
+        ws.approvals.insert(cid, cmd);
+        (q, cid)
+    };
+    f.app.save("operator", "fixture_approvals").unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.click("ws-4");
+    let shown = f.rendered().join("\n");
+    // bash command approval says "allow once", never "add to task scope".
+    assert!(shown.contains("allow once"), "{shown}");
+    assert!(!shown.contains("add to task scope"), "{shown}");
+    // switching from decisions back to pending actually leaves decisions view.
+    f.click("approvals-decisions");
+    assert!(f.shell.state.ui.approval_decisions);
+    f.click("approvals-pending");
+    assert!(!f.shell.state.ui.approval_decisions);
+    assert!(!f.shell.state.ui.approval_history);
+    // typing an answer into the operator question field releases the intent with the answer.
+    let answer_key = format!("question-answer-{question_id}");
+    assert!(f.shell.find(&answer_key).is_some());
+    f.type_field(&answer_key, "yes check read only headers");
+    f.click(&format!("approval-allow-{question_id}"));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let saved = f.app.database().load_workspace("local").unwrap().unwrap();
+    let node = &saved.nodes[&intent_id];
+    assert_eq!(node.status, acedia_core::NodeStatus::Queued);
+    assert!(
+        node.body
+            .contains("[operator answer] yes check read only headers"),
+        "{}",
+        node.body
+    );
+    // allowing the bash command once marks it allowed.
+    assert!(f.app.approval(command_id).unwrap().is_pending());
+    f.click(&format!("approval-allow-{command_id}"));
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(
+        f.app.approval(command_id).unwrap().decision,
+        acedia_core::ApprovalDecision::Allowed
+    );
+}
+
+#[test]
+fn assets_panel_queues_two_phase_nuclei_scan_when_configured() {
+    let mut f = fixture(TaskPhase::Running);
+    let tmp = tempfile::tempdir().unwrap();
+    let prog = tmp.path().join("nuclei");
+    let tpl = tmp.path().join("templates");
+    std::fs::write(&prog, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::create_dir_all(&tpl).unwrap();
+    f.app
+        .set_nuclei_config(Some(acedia_runtime::NucleiConfig {
+            program: prog,
+            templates: tpl,
+            rate_limit: 25,
+            concurrency: 8,
+        }))
+        .unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    // settings panel displays detect button and configured limits.
+    f.click("ws-5");
+    assert!(f.shell.find("nuclei-detect").is_some());
+    let settings_text = f.rendered().join("\n");
+    assert!(
+        settings_text.contains("25 req/s, 8 concurrent"),
+        "{settings_text}"
+    );
+    // assets panel displays "queue nuclei scan" when nuclei is configured.
+    f.click("ws-3");
+    assert!(f.shell.find("assets-nuclei-scan").is_some());
+    f.click("assets-nuclei-scan");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let saved = f.app.database().load_workspace("local").unwrap().unwrap();
+    let intents = saved.task_nodes(f.first, acedia_core::NodeKind::Intent);
+    assert!(
+        intents
+            .iter()
+            .any(|node| node.title == "nuclei scan on in-scope assets"
+                && node.body.contains("mode: \"tech\"")
+                && node.body.contains("auto_tags: true")),
+        "{intents:?}"
+    );
+}

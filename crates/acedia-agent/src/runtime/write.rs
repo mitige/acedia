@@ -353,6 +353,7 @@ pub(crate) fn record_fact(
                     delta_log_odds: delta,
                     verified,
                     at: now(),
+                    recheck_horizon_secs: None,
                 },
             );
         }
@@ -543,7 +544,16 @@ pub(crate) fn add_intent(
     }
     let mut ids: Vec<Option<Id>> = Vec::new();
     let mut duplicates = Vec::new();
+    let mut warnings = Vec::new();
     let mut errors = serde_json::Map::new();
+    let strict_capabilities = std::env::var("ACEDIA_CAPABILITY_STRICT")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+        .unwrap_or(false);
     for (index, item) in items.iter().enumerate() {
         let summary = item
             .get("summary")
@@ -566,6 +576,15 @@ pub(crate) fn add_intent(
             .iter()
             .filter_map(|raw| raw.parse().ok())
             .collect();
+        let consumes: Vec<Id> = text_list(item, "consumes")
+            .iter()
+            .filter_map(|raw| raw.parse().ok())
+            .collect();
+        let gains = text_list(item, "gains");
+        let wait_for_lease = item
+            .get("wait_for_lease")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let hypothesis_id = item
             .get("hypothesis_id")
             .and_then(Value::as_str)
@@ -616,7 +635,8 @@ pub(crate) fn add_intent(
                 }
             }
         }
-        let mut closed = false;
+        // check closed hypotheses both by explicit hypothesis_id and by normalized direction/claim.
+        let mut matched_closed_hypothesis: Option<Id> = None;
         if let Some(hypothesis_id) = hypothesis_id {
             match workspace.hypotheses.get(&hypothesis_id) {
                 None => {
@@ -630,24 +650,94 @@ pub(crate) fn add_intent(
                             json!("hypothesis belongs to another task"),
                         );
                         valid = false;
+                    } else if !hypothesis.status.active() {
+                        matched_closed_hypothesis = Some(hypothesis_id);
                     }
-                    closed = !hypothesis.status.active();
                 }
             }
-            let reopen = item
-                .get("new_evidence")
+        } else if !fingerprint.is_empty() {
+            matched_closed_hypothesis = workspace
+                .hypotheses
+                .values()
+                .find(|h| {
+                    h.task_id == ctx.task_id && !h.status.active() && {
+                        let hdir = if !h.direction.trim().is_empty() {
+                            super::graph::normalize_direction(&h.direction)
+                        } else {
+                            super::graph::normalize_direction(&h.claim)
+                        };
+                        !hdir.is_empty() && hdir == fingerprint
+                    }
+                })
+                .map(|h| h.id);
+        }
+        let reopen = item
+            .get("new_evidence")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+            && item
+                .get("reopen_reason")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-                && item
-                    .get("reopen_reason")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.trim().is_empty());
-            if valid && closed && !reopen {
-                errors.insert(
-                    index.to_string(),
-                    json!("this hypothesis is closed; pass new_evidence and reopen_reason to reopen it"),
-                );
-                valid = false;
+                .is_some_and(|value| !value.trim().is_empty());
+        if valid && matched_closed_hypothesis.is_some() && !reopen {
+            errors.insert(
+                index.to_string(),
+                json!(
+                    "this hypothesis is closed; pass new_evidence and reopen_reason to reopen it"
+                ),
+            );
+            valid = false;
+        }
+        // check capability ledger (consumes closed capability / gains declaration).
+        if valid && !consumes.is_empty() {
+            for cap_id in &consumes {
+                if let Some(node) = workspace.nodes.get(cap_id)
+                    && node.task_id == ctx.task_id
+                    && let Ok(doc) = serde_json::from_str::<Value>(&node.body)
+                    && doc.get("kind").and_then(Value::as_str) == Some("capability")
+                    && doc.get("status").and_then(Value::as_str) == Some("closed")
+                {
+                    let reason = doc
+                        .get("close_reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("closed");
+                    let msg = format!("intent consumes closed capability {cap_id} ({reason})");
+                    if strict_capabilities {
+                        errors.insert(index.to_string(), json!(msg));
+                        valid = false;
+                        break;
+                    }
+                    warnings.push(msg);
+                }
+            }
+        }
+        if valid && gains.is_empty() && strict_capabilities {
+            errors.insert(
+                index.to_string(),
+                json!("intent rejected in strict capability mode: declare at least one capability in gains"),
+            );
+            valid = false;
+        }
+        // prevent queuing a competing mutating intent against a host with an active mutation lease.
+        if valid && !wait_for_lease && intent_looks_mutating(&summary) {
+            let target_hosts = extract_intent_hosts(&workspace, &summary, &asset_ids);
+            let leases = runtime.leases.lock();
+            let clock = now();
+            let ttl = super::exec::stateful_lease_ttl();
+            for host in &target_hosts {
+                if let Some(lease) = leases.get(&(ctx.task_id, host.clone()))
+                    && !super::exec::lease_is_stale(lease, clock, ttl)
+                {
+                    errors.insert(
+                        index.to_string(),
+                        json!(format!(
+                            "host {host} has an active mutation lease held by {}: pick a read-only direction, wait for it to finish, or set wait_for_lease: true",
+                            lease.holder
+                        )),
+                    );
+                    valid = false;
+                    break;
+                }
             }
         }
         if !valid {
@@ -671,7 +761,7 @@ pub(crate) fn add_intent(
         intent.status = NodeStatus::Queued;
         intent.priority = priority;
         intent.not_before = not_before;
-        intent.hypothesis_id = hypothesis_id;
+        intent.hypothesis_id = hypothesis_id.or(matched_closed_hypothesis);
         let intent_id = intent.id;
         let _ = workspace.insert_node(intent);
         if parents.is_empty() {
@@ -686,30 +776,32 @@ pub(crate) fn add_intent(
         for asset_id in &asset_ids {
             let _ = workspace.anchor(intent_id, *asset_id);
         }
-        if let Some(hypothesis_id) = hypothesis_id {
-            let hypothesis = workspace.hypotheses.get(&hypothesis_id).cloned();
-            if let Some(hypothesis) = hypothesis
-                && !hypothesis.status.active()
-            {
-                let new_evidence = item
-                    .get("new_evidence")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                workspace.attach_hypothesis_evidence(
-                    hypothesis_id,
-                    HypothesisEvidence {
-                        id: Uuid::new_v4(),
-                        fact_id: None,
-                        summary: bounded(new_evidence, MAX_SUMMARY),
-                        source: "inference".into(),
-                        delta_log_odds: 0.6,
-                        verified: false,
-                        at: now(),
-                    },
-                );
-                if let Some(hypothesis) = workspace.hypotheses.get_mut(&hypothesis_id) {
-                    hypothesis.status = HypothesisStatus::Open;
-                }
+        if let Some(reopen_id) = matched_closed_hypothesis {
+            let new_evidence = item
+                .get("new_evidence")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let reopen_reason = item
+                .get("reopen_reason")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            workspace.attach_hypothesis_evidence(
+                reopen_id,
+                HypothesisEvidence {
+                    id: Uuid::new_v4(),
+                    fact_id: None,
+                    summary: bounded(new_evidence, MAX_SUMMARY),
+                    source: "inference".into(),
+                    delta_log_odds: 0.6,
+                    verified: false,
+                    at: now(),
+                    recheck_horizon_secs: None,
+                },
+            );
+            if let Some(hypothesis) = workspace.hypotheses.get_mut(&reopen_id) {
+                hypothesis.status = HypothesisStatus::Open;
+                hypothesis.flat_refinements = 0;
+                hypothesis.alternative_explanation = bounded(reopen_reason, MAX_SUMMARY);
             }
         }
         workspace.activity(Some(ctx.task_id), &ctx.actor(), "intent_added", &summary);
@@ -718,8 +810,62 @@ pub(crate) fn add_intent(
     Ok(HandlerOutput::changed(json!({
         "ids": ids,
         "duplicates": duplicates,
+        "warnings": warnings,
         "errors": errors,
     })))
+}
+
+fn intent_looks_mutating(summary: &str) -> bool {
+    const MUTATING_VERBS: &[&str] = &[
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "mutate",
+        "upload",
+        "deploy",
+        "create",
+        "update",
+        "modify",
+        "submit",
+        "register",
+        "renew",
+        "retire",
+        "rotate",
+        "revoke",
+        "write",
+        "overwrite",
+        "tamper",
+        "exploit",
+        "trigger",
+    ];
+    summary
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            let lower = word.to_ascii_lowercase();
+            MUTATING_VERBS.contains(&lower.as_str())
+        })
+}
+
+fn extract_intent_hosts(workspace: &Workspace, summary: &str, asset_ids: &[Id]) -> Vec<String> {
+    let mut hosts = std::collections::BTreeSet::new();
+    for token in summary.split_whitespace() {
+        let trimmed = token
+            .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '\'' | '"' | ')' | '('));
+        if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            && let Some(host) = acedia_core::guard::scope_host(trimmed)
+        {
+            hosts.insert(host);
+        }
+    }
+    for asset_id in asset_ids {
+        if let Some(asset) = workspace.assets.get(asset_id)
+            && let Some(host) = acedia_core::guard::scope_host(&asset.value)
+        {
+            hosts.insert(host);
+        }
+    }
+    hosts.into_iter().collect()
 }
 
 /// a goal is met only through a verified finding bound to it by a proof edge.
@@ -749,6 +895,9 @@ pub(crate) fn prove_goal(
         })
         .ok_or_else(|| ToolError::Failed("goal has no verified direct proof".into()))?;
     bindings::check_goal_proof(runtime, &workspace, finding)?;
+    if let Some(blocker) = crate::coverage::coverage_frontier_blocker(&workspace, ctx.task_id) {
+        return Err(ToolError::Failed(blocker));
+    }
     workspace
         .prove_goal(goal_id, finding_id)
         .map_err(|error| ToolError::Failed(error.to_string()))?;
@@ -879,6 +1028,8 @@ pub(crate) fn record_coverage(
         })?;
     let reason = text(args, "reason").unwrap_or_default().to_owned();
     let evidence = text(args, "evidence").unwrap_or_default().to_owned();
+    let risk_area = text(args, "risk_area");
+    let actor = text(args, "actor");
     if outcome.requires_reason() && reason.is_empty() {
         return Err(ToolError::InvalidInput(format!(
             "{} requires a reason",
@@ -902,11 +1053,23 @@ pub(crate) fn record_coverage(
         evidence: bounded(&evidence, 2 * 1024),
         at: now(),
     });
+    let frontier_updated = crate::coverage::apply_coverage_to_frontier(
+        &mut workspace,
+        ctx.task_id,
+        asset_id,
+        outcome,
+        &reason,
+        &evidence,
+        risk_area,
+        actor,
+        false,
+    );
     let (tested, total) = workspace.coverage(ctx.task_id);
     Ok(HandlerOutput::changed(json!({
         "id": id,
         "outcome": outcome.label(),
         "coverage": {"tested": tested, "total": total},
+        "frontier_updated": frontier_updated,
     })))
 }
 
@@ -930,6 +1093,86 @@ pub(super) fn quote_list(value: Option<&Value>) -> Result<Vec<String>, ToolError
             "evidence must contain at most 20 nonempty quotes".into(),
         )),
     }
+}
+
+/// async entry point for `report_finding`: validates the caller, checks
+/// deterministic 3-axis fingerprint dedup, optionally consults the advisory
+/// `/v1/systemone` triage client (always failing open), and then registers the
+/// finding atomically via `report_finding`.
+pub(crate) async fn report_finding_async(
+    runtime: &ToolRuntime,
+    ctx: &ToolContext,
+    args: &Value,
+) -> Result<HandlerOutput, ToolError> {
+    if let Some(triage) = runtime.triage.clone() {
+        let title = short(
+            text(args, "title")
+                .or_else(|| text(args, "name"))
+                .unwrap_or_default(),
+            MAX_SUMMARY,
+        )?;
+        let class = short(text(args, "class").unwrap_or_default(), 120)?;
+        let summary = bounded(
+            text(args, "summary")
+                .or_else(|| text(args, "detail"))
+                .unwrap_or_default(),
+            MAX_TEXT,
+        );
+        let severity = parse_severity(text(args, "severity").unwrap_or_default());
+        let asset_ids = bindings::ids(args, "asset_ids", None)?;
+        let candidate = crate::duplicates::CandidateFinding {
+            title: title.clone(),
+            vuln_class: class.clone(),
+            severity: format!("{severity:?}").to_ascii_lowercase(),
+            summary: summary.clone(),
+            evidence: String::new(),
+            asset_ids,
+        };
+        let (det_match, existing) = {
+            let workspace = runtime.workspace.read();
+            ToolRuntime::check_context(&workspace, ctx)?;
+            (
+                crate::duplicates::find_fingerprint_duplicate(&workspace, ctx.task_id, &candidate),
+                crate::duplicates::select_triage_candidates(&workspace, ctx.task_id, &candidate),
+            )
+        };
+        if let Some(hit) = det_match {
+            return Ok(HandlerOutput::read(json!({
+                "duplicate": true,
+                "duplicate_of_finding_id": hit.finding_id,
+                "duplicate_of_node_id": hit.node_id,
+                "fingerprint": hit.fingerprint,
+                "same_task": hit.same_task,
+                "source": "fingerprint",
+                "note": "duplicate finding suppressed; extend the existing finding with update_finding_report or bind_finding_traffic",
+            })));
+        }
+        if !existing.is_empty() && !summary.is_empty() {
+            let triage_cand = crate::duplicates::TriageCandidate {
+                finding_id: Id::nil(),
+                node_id: Id::nil(),
+                name: title,
+                vuln_class: class,
+                severity: candidate.severity,
+                summary,
+                related_task: None,
+            };
+            // advisory triage always fails open on transport/parse errors.
+            if let Ok(ans) = triage.duplicate(&triage_cand, &existing).await
+                && ans.suppresses(runtime.triage_min_confidence)
+            {
+                return Ok(HandlerOutput::read(json!({
+                    "duplicate": true,
+                    "duplicate_of_finding_id": ans.duplicate_of_finding_id,
+                    "duplicate_of_node_id": ans.duplicate_of_node_id,
+                    "confidence": ans.confidence,
+                    "source": "triage",
+                    "note": "advisory triage matched an existing registered finding; extend it instead of duplicating",
+                })));
+            }
+        }
+    }
+    report_finding(runtime, ctx, args)
 }
 
 /// validate the whole batch before registering the finding and its node.
@@ -986,6 +1229,29 @@ pub(crate) fn report_finding(
     let mut workspace = runtime.workspace.write();
     ToolRuntime::check_context(&workspace, ctx)?;
     anchors_valid(&workspace, ctx, &asset_ids)?;
+    // deterministic 3-axis duplicate suppression across active findings in this
+    // task and same-company tasks sharing an asset ID.
+    let candidate = crate::duplicates::CandidateFinding {
+        title: title.clone(),
+        vuln_class: class.clone(),
+        severity: format!("{severity:?}").to_ascii_lowercase(),
+        summary: summary.clone(),
+        evidence: quotes.join("\n"),
+        asset_ids: asset_ids.clone(),
+    };
+    if let Some(hit) =
+        crate::duplicates::find_fingerprint_duplicate(&workspace, ctx.task_id, &candidate)
+    {
+        return Ok(HandlerOutput::read(json!({
+            "duplicate": true,
+            "duplicate_of_finding_id": hit.finding_id,
+            "duplicate_of_node_id": hit.node_id,
+            "fingerprint": hit.fingerprint,
+            "same_task": hit.same_task,
+            "source": "fingerprint",
+            "note": "duplicate finding suppressed; extend the existing finding with update_finding_report or bind_finding_traffic",
+        })));
+    }
     if let Some(goal_id) = goal_id {
         match workspace.nodes.get(&goal_id) {
             Some(goal) if goal.task_id == ctx.task_id && goal.kind == NodeKind::Goal => {}
@@ -1616,7 +1882,17 @@ pub(crate) fn upsert_hypothesis(
             if let Some(statement) = text(args, "hypothesis") {
                 hypothesis.claim = short(statement, MAX_SUMMARY)?;
             }
+            if let Some(direction) = text(args, "direction") {
+                hypothesis.direction = bounded(direction, MAX_SUMMARY);
+            }
         }
+        if let Some(counterexample) = text(args, "counterexample")
+            && !counterexample.trim().is_empty()
+        {
+            let _ = workspace
+                .record_hypothesis_counterexample(id, &bounded(counterexample, MAX_SUMMARY));
+        }
+        workspace.audit_hypothesis_barriers(ctx.task_id);
         workspace.activity(
             Some(ctx.task_id),
             &ctx.actor(),
@@ -1628,6 +1904,8 @@ pub(crate) fn upsert_hypothesis(
             "id": id,
             "status": hypothesis.status.label(),
             "posterior": (hypothesis.posterior * 100.0).round() / 100.0,
+            "barrier_flags": hypothesis.barrier_flags,
+            "counterexamples": hypothesis.counterexamples.len(),
         })));
     }
     let claim = short(text(args, "hypothesis").unwrap_or_default(), MAX_SUMMARY)?;
@@ -1672,18 +1950,41 @@ pub(crate) fn upsert_hypothesis(
             text(args, "falsification_test").unwrap_or_default(),
         )
         .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+    if let Some(direction) = text(args, "direction")
+        && let Some(h) = workspace.hypotheses.get_mut(&id)
+    {
+        h.direction = bounded(direction, MAX_SUMMARY);
+    }
+    if status == "closed" {
+        let close_reason = text(args, "close_reason").unwrap_or_default();
+        if close_reason.is_empty() {
+            workspace.hypotheses.remove(&id);
+            return Err(ToolError::InvalidInput(
+                "close_reason is required when closing a hypothesis".into(),
+            ));
+        }
+        if let Some(h) = workspace.hypotheses.get_mut(&id) {
+            h.status = HypothesisStatus::Superseded;
+            h.alternative_explanation = bounded(close_reason, MAX_SUMMARY);
+            h.updated_at = now();
+        }
+    }
+    workspace.audit_hypothesis_barriers(ctx.task_id);
     if let Some(objective) = super::graph::optional_id(args, "objective_id")?
         && let Some(objective) = workspace.objectives.get_mut(&objective)
         && objective.task_id == ctx.task_id
     {
         objective.hypothesis_id = Some(id);
     }
+    let created = &workspace.hypotheses[&id];
     Ok(HandlerOutput::changed(json!({
         "id": id,
         "goal_id": goal_id,
+        "status": created.status.label(),
         "approach": approach.label(),
         "edge_op": edge_op.label(),
-        "posterior": workspace.hypotheses[&id].posterior,
+        "posterior": created.posterior,
+        "barrier_flags": created.barrier_flags,
     })))
 }
 

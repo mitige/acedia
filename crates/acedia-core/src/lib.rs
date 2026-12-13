@@ -18,9 +18,10 @@ pub use evidence::{
 };
 pub use guard::{GateDecision, Guard, InterceptRule, SecretBox, evaluate_scope};
 pub use hypothesis::{
-    Approach, Author, EdgeOp, Gate, Hypothesis, HypothesisEvidence, HypothesisStatus,
-    ObjectiveStatus, Route, Routing, RoutingSignals, Subobjective, adapt_split, rank_hypotheses,
-    route,
+    Approach, Author, BarrierSpec, EdgeOp, Gate, HumanInsight, Hypothesis, HypothesisEvidence,
+    HypothesisStatus, ObjectiveStatus, QuestionKind, QuestionTicket, Route, Routing,
+    RoutingSignals, StepRecommendation, Subobjective, TicketStatus, TreeMetrics, adapt_split,
+    default_security_barriers, rank_hypotheses, route,
 };
 pub use model::*;
 pub use store::{Database, StoreError, ToolEvent};

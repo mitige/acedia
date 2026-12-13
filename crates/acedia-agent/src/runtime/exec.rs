@@ -16,10 +16,55 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-const LEASE_TTL: i64 = 900;
+pub(crate) const DEFAULT_LEASE_TTL: i64 = 900;
+pub(crate) const MAX_LEASE_TTL: i64 = 86_400;
+pub(crate) const MAX_LEASE_KEYS: usize = 1024;
+pub(crate) const MAX_WAITERS_PER_HOST: usize = 16;
 const MAX_FILE: usize = 1024 * 1024;
 const MAX_SEARCH: usize = 5 * 1024 * 1024;
 const PROGRAM_PATH: [&str; 4] = ["/usr/local/bin", "/usr/bin", "/bin", "/sbin"];
+
+/// stateful per-host mutation guard defaults on (`ACEDIA_STATEFUL_GUARD=0|false|off|no` disables).
+pub(crate) fn stateful_guard_enabled() -> bool {
+    match std::env::var("ACEDIA_STATEFUL_GUARD") {
+        Ok(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => true,
+    }
+}
+
+/// lease heartbeat / stale reclaim TTL from `ACEDIA_STATEFUL_LEASE_TTL_S` (default 900s, cap 86400s).
+pub(crate) fn stateful_lease_ttl() -> i64 {
+    std::env::var("ACEDIA_STATEFUL_LEASE_TTL_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|s| s.clamp(1, MAX_LEASE_TTL))
+        .unwrap_or(DEFAULT_LEASE_TTL)
+}
+
+pub(crate) fn lease_is_stale(lease: &super::Lease, clock: i64, ttl: i64) -> bool {
+    lease.expires_at <= clock || clock.saturating_sub(lease.last_heartbeat) >= ttl
+}
+
+struct WaiterGuard {
+    waiters: std::sync::Arc<parking_lot::Mutex<BTreeMap<LeaseKey, usize>>>,
+    key: LeaseKey,
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        let mut map = self.waiters.lock();
+        if let Some(count) = map.get_mut(&self.key) {
+            if *count <= 1 {
+                map.remove(&self.key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
 
 pub(crate) fn task_of(runtime: &ToolRuntime, ctx: &ToolContext) -> Result<Task, ToolError> {
     runtime
@@ -35,45 +80,73 @@ fn same_host(exchange: &acedia_net::Exchange, host: &str) -> bool {
     scope_host(&exchange.url).is_some_and(|value| value == host)
 }
 
-/// one writer per task and host. the holder may reenter; anyone else waits.
+/// one writer per task and host. the holder may reenter (renewing heartbeat
+/// without prematurely dropping an outer lease); stale leases are reclaimed;
+/// at most `MAX_LEASE_KEYS` (1024) active keys are tracked.
 pub(crate) fn acquire_lease(
     runtime: &ToolRuntime,
     ctx: &ToolContext,
     host: &str,
 ) -> Result<LeaseGuard, ToolError> {
     let key: LeaseKey = (ctx.task_id, host.to_owned());
+    if !stateful_guard_enabled() {
+        return Ok(LeaseGuard {
+            leases: runtime.leases.clone(),
+            key,
+            holder: ctx.worker.clone(),
+            acquired_at: 0,
+            release_on_drop: false,
+        });
+    }
+    let ttl = stateful_lease_ttl();
     let mut leases = runtime.leases.lock();
     let clock = now();
-    leases.retain(|_, lease| lease.expires_at > clock);
+    leases.retain(|_, lease| !lease_is_stale(lease, clock, ttl));
+    let same_holder = |lease: &super::Lease| {
+        lease.holder == ctx.worker || (ctx.intent_id.is_some() && lease.intent_id == ctx.intent_id)
+    };
     match leases.get(&key) {
-        Some(lease) if lease.holder != ctx.worker && lease.intent_id != ctx.intent_id => {
-            Err(ToolError::Denied(format!(
-                "{host} has an active mutation lease held by {}; use lease_status or wait_for_lease",
-                lease.holder
-            )))
-        }
+        Some(lease) if !same_holder(lease) => Err(ToolError::Denied(format!(
+            "{host} has an active mutation lease held by {}; use lease_status or wait_for_lease",
+            lease.holder
+        ))),
         Some(lease) => {
             let mut renewed = lease.clone();
-            renewed.expires_at = clock + LEASE_TTL;
+            renewed.last_heartbeat = clock;
+            renewed.expires_at = clock + ttl;
+            let holder = renewed.holder.clone();
+            let acquired_at = renewed.acquired_at;
             leases.insert(key.clone(), renewed);
             Ok(LeaseGuard {
                 leases: runtime.leases.clone(),
                 key,
+                holder,
+                acquired_at,
+                release_on_drop: false,
             })
         }
         None => {
+            if leases.len() >= MAX_LEASE_KEYS {
+                return Err(ToolError::Denied(format!(
+                    "stateful guard lease table is at capacity ({MAX_LEASE_KEYS} keys)"
+                )));
+            }
             leases.insert(
                 key.clone(),
                 super::Lease {
                     holder: ctx.worker.clone(),
                     intent_id: ctx.intent_id,
                     acquired_at: clock,
-                    expires_at: clock + LEASE_TTL,
+                    last_heartbeat: clock,
+                    expires_at: clock + ttl,
                 },
             );
             Ok(LeaseGuard {
                 leases: runtime.leases.clone(),
                 key,
+                holder: ctx.worker.clone(),
+                acquired_at: clock,
+                release_on_drop: true,
             })
         }
     }
@@ -85,19 +158,25 @@ pub(crate) fn lease_status(
     args: &Value,
 ) -> Result<HandlerOutput, ToolError> {
     let host = text(args, "host");
+    let ttl = stateful_lease_ttl();
     let leases = runtime.leases.lock();
     let clock = now();
     let mut rows: Vec<Value> = leases
         .iter()
         .filter(|(key, _)| key.0 == ctx.task_id)
         .filter(|(key, _)| host.is_none_or(|host| host == key.1))
-        .filter(|(_, lease)| lease.expires_at > clock)
+        .filter(|(_, lease)| !lease_is_stale(lease, clock, ttl))
         .map(|(key, lease)| {
             json!({
                 "host": key.1,
                 "holder": lease.holder,
-                "mine": lease.holder == ctx.worker || lease.intent_id == ctx.intent_id,
+                "holder_intent_id": lease.intent_id,
+                "mine": lease.holder == ctx.worker
+                    || (ctx.intent_id.is_some() && lease.intent_id == ctx.intent_id),
+                "age_seconds": (clock - lease.acquired_at).max(0),
+                "heartbeat_age_s": (clock - lease.last_heartbeat).max(0),
                 "expires_in_s": (lease.expires_at - clock).max(0),
+                "stale": false,
             })
         })
         .collect();
@@ -119,17 +198,33 @@ pub(crate) async fn wait_for_lease(
             .unwrap_or(120)
             .min(300),
     );
+    let key: LeaseKey = (ctx.task_id, host.clone());
+    let _waiter_guard = {
+        let mut waiters = runtime.lease_waiters.lock();
+        let count = waiters.entry(key.clone()).or_insert(0);
+        if *count >= MAX_WAITERS_PER_HOST {
+            return Err(ToolError::Denied(format!(
+                "too many waiters ({MAX_WAITERS_PER_HOST}) queued for mutation lease on {host}"
+            )));
+        }
+        *count += 1;
+        WaiterGuard {
+            waiters: runtime.lease_waiters.clone(),
+            key: key.clone(),
+        }
+    };
+    let ttl = stateful_lease_ttl();
     let deadline = std::time::Instant::now() + wait;
     loop {
-        let free = runtime
-            .leases
-            .lock()
-            .get(&(ctx.task_id, host.clone()))
-            .is_none_or(|lease| {
-                lease.expires_at <= now()
-                    || lease.holder == ctx.worker
-                    || lease.intent_id == ctx.intent_id
-            });
+        let free = {
+            let mut leases = runtime.leases.lock();
+            let clock = now();
+            leases.retain(|_, lease| !lease_is_stale(lease, clock, ttl));
+            leases.get(&key).is_none_or(|lease| {
+                lease.holder == ctx.worker
+                    || (ctx.intent_id.is_some() && lease.intent_id == ctx.intent_id)
+            })
+        };
         if free {
             return Ok(HandlerOutput::read(
                 json!({"host": host, "status": "available"}),
@@ -317,12 +412,28 @@ async fn send(
         Err(acedia_net::HttpClientError::Egress(
             acedia_net::egress::EgressError::ApprovalRequired,
         )) => {
+            crate::egress_denials::record_egress_denial_fact(
+                &mut runtime.workspace.write(),
+                ctx.task_id,
+                ctx.intent_id,
+                &host,
+                false,
+                "target needs operator approval",
+            );
             approval_for_target(runtime, ctx, &host).await?;
             return Err(ToolError::Denied(
                 "the target was approved but the request must be sent again".into(),
             ));
         }
         Err(acedia_net::HttpClientError::Egress(acedia_net::egress::EgressError::OutsideScope)) => {
+            crate::egress_denials::record_egress_denial_fact(
+                &mut runtime.workspace.write(),
+                ctx.task_id,
+                ctx.intent_id,
+                &host,
+                false,
+                "outside approved scope",
+            );
             let _ = approval_for_target(runtime, ctx, &host).await;
             return Err(ToolError::Denied(format!(
                 "{host} is outside the approved scope"
@@ -331,8 +442,29 @@ async fn send(
         Err(acedia_net::HttpClientError::Egress(
             acedia_net::egress::EgressError::ForbiddenManagement,
         )) => {
+            crate::egress_denials::record_egress_denial_fact(
+                &mut runtime.workspace.write(),
+                ctx.task_id,
+                ctx.intent_id,
+                &host,
+                false,
+                "management or metadata address forbidden",
+            );
             return Err(ToolError::Denied(
                 "management and metadata addresses are never contacted".into(),
+            ));
+        }
+        Err(acedia_net::HttpClientError::Resolution) => {
+            crate::egress_denials::record_egress_denial_fact(
+                &mut runtime.workspace.write(),
+                ctx.task_id,
+                ctx.intent_id,
+                &host,
+                true,
+                "dns resolution produced no usable address",
+            );
+            return Err(ToolError::Failed(
+                acedia_net::HttpClientError::Resolution.to_string(),
             ));
         }
         Err(error) => return Err(ToolError::Failed(error.to_string())),

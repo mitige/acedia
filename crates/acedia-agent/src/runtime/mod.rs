@@ -323,6 +323,7 @@ pub struct Lease {
     pub holder: String,
     pub intent_id: Option<Id>,
     pub acquired_at: i64,
+    pub last_heartbeat: i64,
     pub expires_at: i64,
 }
 
@@ -400,6 +401,149 @@ impl NucleiConfig {
         }
         Ok(())
     }
+
+    /// searches only local environment variables and standard install paths
+    /// for an already-installed nuclei binary and template directory. makes
+    /// no network call and never downloads anything.
+    pub fn discover() -> Result<Self, String> {
+        let path_env = std::env::var("PATH").ok();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let env_bin = std::env::var_os("ACEDIA_NUCLEI_BIN").map(PathBuf::from);
+        let env_templates = std::env::var_os("ACEDIA_NUCLEI_TEMPLATES")
+            .or_else(|| std::env::var_os("NUCLEI_TEMPLATES"))
+            .map(PathBuf::from);
+        Self::discover_with(
+            path_env.as_deref(),
+            home.as_deref(),
+            env_bin.as_deref(),
+            env_templates.as_deref(),
+        )
+    }
+
+    pub fn discover_with(
+        path_env: Option<&str>,
+        home: Option<&std::path::Path>,
+        env_bin: Option<&std::path::Path>,
+        env_templates: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let program = Self::find_program(path_env, home, env_bin);
+        let templates = Self::find_templates(home, env_templates);
+        match (program, templates) {
+            (Some(program), Some(templates)) => {
+                let config = Self {
+                    program,
+                    templates,
+                    rate_limit: 30,
+                    concurrency: 10,
+                };
+                config.validate()?;
+                Ok(config)
+            }
+            (None, None) => Err(
+                "could not locate an installed nuclei binary or template directory locally".into(),
+            ),
+            (None, Some(_)) => Err(
+                "found nuclei templates locally, but could not locate an installed nuclei binary"
+                    .into(),
+            ),
+            (Some(_), None) => Err(
+                "found the nuclei binary, but could not locate a local nuclei-templates directory"
+                    .into(),
+            ),
+        }
+    }
+
+    fn is_executable_file(path: &std::path::Path) -> bool {
+        if !path.is_absolute() || !path.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(path)
+                .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+
+    fn find_program(
+        path_env: Option<&str>,
+        home: Option<&std::path::Path>,
+        env_bin: Option<&std::path::Path>,
+    ) -> Option<PathBuf> {
+        if let Some(candidate) = env_bin
+            && Self::is_executable_file(candidate)
+        {
+            return Some(candidate.to_path_buf());
+        }
+        if let Some(paths) = path_env {
+            for dir in std::env::split_paths(paths) {
+                let candidate = dir.join("nuclei");
+                if Self::is_executable_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        let mut fallbacks = Vec::new();
+        if let Some(home) = home {
+            fallbacks.push(home.join(".nix-profile/bin/nuclei"));
+            fallbacks.push(home.join(".local/bin/nuclei"));
+            fallbacks.push(home.join("go/bin/nuclei"));
+        }
+        fallbacks.push(PathBuf::from("/run/current-system/sw/bin/nuclei"));
+        fallbacks.push(PathBuf::from("/usr/local/bin/nuclei"));
+        fallbacks.push(PathBuf::from("/usr/bin/nuclei"));
+        fallbacks
+            .into_iter()
+            .find(|candidate| Self::is_executable_file(candidate))
+    }
+
+    fn find_templates(
+        home: Option<&std::path::Path>,
+        env_templates: Option<&std::path::Path>,
+    ) -> Option<PathBuf> {
+        if let Some(candidate) = env_templates
+            && candidate.is_absolute()
+            && candidate.is_dir()
+        {
+            return Some(candidate.to_path_buf());
+        }
+        if let Some(home) = home {
+            let config_file = home.join(".config/nuclei/.templates-config.json");
+            if let Ok(raw) = std::fs::read_to_string(config_file)
+                && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+                && let Some(dir) = doc
+                    .get("nuclei-templates-directory")
+                    .and_then(Value::as_str)
+            {
+                let candidate = PathBuf::from(dir);
+                if candidate.is_absolute() && candidate.is_dir() {
+                    return Some(candidate);
+                }
+            }
+            for relative in [
+                "nuclei-templates",
+                ".local/share/nuclei-templates",
+                ".config/nuclei/templates",
+            ] {
+                let candidate = home.join(relative);
+                if candidate.is_absolute() && candidate.is_dir() {
+                    return Some(candidate);
+                }
+            }
+        }
+        for system in ["/usr/share/nuclei-templates", "/opt/nuclei-templates"] {
+            let candidate = PathBuf::from(system);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -423,8 +567,13 @@ pub struct ToolRuntime {
     pub spill_root: Option<PathBuf>,
     pub rules: Arc<RwLock<Vec<InterceptRule>>>,
     pub leases: Arc<Mutex<BTreeMap<LeaseKey, Lease>>>,
+    pub lease_waiters: Arc<Mutex<BTreeMap<LeaseKey, usize>>>,
     pub limits: ToolLimits,
     pub proxy_link: Option<ProxyLink>,
+    /// optional advisory finding-deduplication triage client (`/v1/systemone`).
+    /// always fails open on transport or parse errors.
+    pub triage: Option<Arc<dyn crate::duplicates::TriageClient>>,
+    pub triage_min_confidence: f64,
     /// the profile that answers as the judge for a command that no rule
     /// decides. `None` when the operator configured none: such a command
     /// then waits for an operator.
@@ -440,15 +589,28 @@ pub struct ToolRuntime {
 /// the chain of the pool that holds the profile of the judge.
 pub const JUDGE_CHAIN: &str = "judge";
 
-/// releases a mutation lease that this call acquired.
+/// releases a mutation lease that this call acquired (reentrant calls renew
+/// heartbeat without dropping an outer lease; stale reclaimed leases owned by
+/// another holder are never deleted on drop).
 pub struct LeaseGuard {
-    leases: Arc<Mutex<BTreeMap<LeaseKey, Lease>>>,
-    key: LeaseKey,
+    pub(crate) leases: Arc<Mutex<BTreeMap<LeaseKey, Lease>>>,
+    pub(crate) key: LeaseKey,
+    pub(crate) holder: String,
+    pub(crate) acquired_at: i64,
+    pub(crate) release_on_drop: bool,
 }
 
 impl Drop for LeaseGuard {
     fn drop(&mut self) {
-        self.leases.lock().remove(&self.key);
+        if self.release_on_drop {
+            let mut leases = self.leases.lock();
+            if leases
+                .get(&self.key)
+                .is_some_and(|l| l.holder == self.holder && l.acquired_at == self.acquired_at)
+            {
+                leases.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -473,12 +635,29 @@ impl ToolRuntime {
             spill_root: None,
             rules: Arc::new(RwLock::new(Vec::new())),
             leases: Arc::new(Mutex::new(BTreeMap::new())),
+            lease_waiters: Arc::new(Mutex::new(BTreeMap::new())),
             limits: ToolLimits::default(),
             proxy_link: None,
+            triage: None,
+            triage_min_confidence: crate::duplicates::DEFAULT_TRIAGE_MIN_CONFIDENCE,
             judge: Arc::new(RwLock::new(None)),
             decisions: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             attributions: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    pub fn with_triage(
+        mut self,
+        client: Arc<dyn crate::duplicates::TriageClient>,
+        min_confidence: f64,
+    ) -> Self {
+        self.triage = Some(client);
+        self.triage_min_confidence = if min_confidence <= 0.0 {
+            crate::duplicates::DEFAULT_TRIAGE_MIN_CONFIDENCE
+        } else {
+            min_confidence
+        };
+        self
     }
 
     pub fn with_proxy_link(mut self, link: ProxyLink) -> Self {
@@ -731,12 +910,28 @@ impl ToolRuntime {
         for target in &targets {
             match acedia_core::targets::gate_target(&task.0, target, task.1) {
                 GateDecision::Deny => {
+                    crate::egress_denials::record_egress_denial_fact(
+                        &mut self.workspace.write(),
+                        ctx.task_id,
+                        ctx.intent_id,
+                        &target.host,
+                        false,
+                        "denied by a scope rule",
+                    );
                     return Err(ToolError::Denied(format!(
                         "{} is denied by a scope rule",
                         target.host
                     )));
                 }
                 GateDecision::Ask => {
+                    crate::egress_denials::record_egress_denial_fact(
+                        &mut self.workspace.write(),
+                        ctx.task_id,
+                        ctx.intent_id,
+                        &target.host,
+                        false,
+                        "needs operator approval",
+                    );
                     crate::runtime::exec::approval_for_target(self, ctx, &target.host).await?;
                     // a decision widened the scope. the rule is read again.
                     let scope = self.workspace.read().tasks[&ctx.task_id].scope.clone();
@@ -1004,7 +1199,7 @@ impl ToolRuntime {
             "prove_goal" => write::prove_goal(self, ctx, args),
             "insert_assets" => write::insert_assets(self, ctx, args),
             "record_coverage" => write::record_coverage(self, ctx, args),
-            "report_finding" => write::report_finding(self, ctx, args),
+            "report_finding" => write::report_finding_async(self, ctx, args).await,
             "update_finding_report" => self.update_finding_report(ctx, args),
             "bind_finding_traffic" => write::bind_finding_traffic(self, ctx, args),
             "add_task_scope" => write::add_task_scope(self, ctx, args),

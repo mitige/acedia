@@ -3474,3 +3474,603 @@ async fn the_proxy_address_of_a_command_carries_the_mark_of_pacing() {
     *link.address.write() = None;
     assert!(link.paced_url_for(fixture.task_id).is_none());
 }
+
+#[tokio::test]
+async fn task_brief_exposes_host_leases_capabilities_and_add_intent_guards_active_leases() {
+    let fixture = Fixture::new();
+    let worker = fixture.worker();
+    let planner = fixture.planner();
+    // record held, required, and closed capability facts plus one regular domain fact.
+    for (status, verb, obj, extra) in [
+        ("held", "read", "health_endpoint", json!({})),
+        ("required", "access", "admin_panel", json!({})),
+        (
+            "closed",
+            "bypass",
+            "waf_rule",
+            json!({"close_reason": "constant 403 confirmed"}),
+        ),
+    ] {
+        let mut args = json!({
+            "status": status,
+            "holder": "anonymous",
+            "verb": verb,
+            "object": obj,
+            "evidence": "observed in fixture",
+            "confidence": "observed",
+        });
+        if let Some(reason) = extra.get("close_reason") {
+            args["close_reason"] = reason.clone();
+        }
+        let r = fixture.call(&worker, "record_capability", args).await;
+        assert!(r.ok, "{}", r.output);
+    }
+    let rf = fixture
+        .call(
+            &worker,
+            "record_fact",
+            json!({
+                "summary": "health endpoint returns json",
+                "evidence": "200 ok",
+                "confidence": "observed",
+                "source": "target_response",
+            }),
+        )
+        .await;
+    assert!(rf.ok, "{}", rf.output);
+    // hold an active host mutation lease on 127.0.0.1.
+    let now = acedia_core::now();
+    fixture.runtime.leases.lock().insert(
+        (fixture.task_id, "127.0.0.1".into()),
+        crate::runtime::Lease {
+            holder: "worker-1".into(),
+            intent_id: Some(fixture.intent_id),
+            acquired_at: now - 10,
+            last_heartbeat: now - 2,
+            expires_at: now + 900,
+        },
+    );
+    let brief_res = fixture.call(&worker, "task_brief", json!({})).await;
+    assert!(brief_res.ok, "{}", brief_res.output);
+    let brief = data(&brief_res.output);
+    assert_eq!(brief["lease_status"].as_array().unwrap().len(), 1);
+    assert_eq!(brief["lease_status"][0]["host"], "127.0.0.1");
+    assert_eq!(brief["lease_status"][0]["holder"], "worker-1");
+    assert_eq!(brief["lease_status"][0]["stale"], false);
+    assert_eq!(brief["capabilities_held"].as_array().unwrap().len(), 1);
+    assert_eq!(brief["capabilities_required"].as_array().unwrap().len(), 1);
+    assert_eq!(brief["capabilities_closed"].as_array().unwrap().len(), 1);
+    // capability facts do not clutter last_facts.
+    let last_facts = brief["last_facts"].as_array().unwrap();
+    assert_eq!(last_facts.len(), 1);
+    assert!(
+        last_facts[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("health endpoint returns json")
+    );
+    // competing mutating intent against leased 127.0.0.1 is rejected unless wait_for_lease is set.
+    let blocked = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [{"summary": "post payload to http://127.0.0.1/admin"}]}),
+        )
+        .await;
+    assert!(blocked.ok, "{}", blocked.output);
+    let blocked_val: Value = serde_json::from_str(&blocked.output).unwrap();
+    assert!(blocked_val["ids"][0].is_null(), "{blocked_val}");
+    assert!(
+        blocked_val["errors"]["0"]
+            .as_str()
+            .unwrap()
+            .contains("active mutation lease")
+    );
+    // read-only direction or wait_for_lease: true succeeds.
+    let allowed = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [
+                {"summary": "inspect headers on http://127.0.0.1/admin"},
+                {"summary": "post payload to http://127.0.0.1/admin", "wait_for_lease": true}
+            ]}),
+        )
+        .await;
+    assert!(allowed.ok, "{}", allowed.output);
+    let allowed_val: Value = serde_json::from_str(&allowed.output).unwrap();
+    assert!(allowed_val["ids"][0].is_string(), "{allowed_val}");
+    assert!(allowed_val["ids"][1].is_string(), "{allowed_val}");
+}
+
+#[tokio::test]
+async fn closed_hypothesis_blocks_direction_variants_and_egress_denials_wire_into_tree() {
+    let fixture = Fixture::new();
+    let planner = fixture.planner();
+    let worker = fixture.worker();
+    // create a closed capability and a closed hypothesis with an explicit direction.
+    let cap = fixture
+        .call(
+            &worker,
+            "record_capability",
+            json!({
+                "status": "closed",
+                "holder": "anon",
+                "verb": "bypass",
+                "object": "admin_waf",
+                "evidence": "403 across 5 probes",
+                "confidence": "observed",
+                "close_reason": "constant gate",
+            }),
+        )
+        .await;
+    assert!(cap.ok, "{}", cap.output);
+    let cap_id = serde_json::from_str::<Value>(&cap.output).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hyp = fixture
+        .call(
+            &planner,
+            "upsert_hypothesis",
+            json!({
+                "hypothesis": "admin panel reachable through header rewrite",
+                "direction": "probe admin header rewrite 1",
+                "status": "closed",
+                "close_reason": "cloudflare 403 forbidden constant gate",
+            }),
+        )
+        .await;
+    assert!(hyp.ok, "{}", hyp.output);
+    let hyp_id: Id = serde_json::from_str::<Value>(&hyp.output).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // direction variant without hypothesis_id is still blocked by normalized direction match.
+    let blocked = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [{"summary": "probe admin header rewrite 2"}]}),
+        )
+        .await;
+    let blocked_val: Value = serde_json::from_str(&blocked.output).unwrap();
+    assert!(blocked_val["ids"][0].is_null(), "{blocked_val}");
+    assert!(
+        blocked_val["errors"]["0"]
+            .as_str()
+            .unwrap()
+            .contains("closed")
+    );
+    // supplying both new_evidence and reopen_reason reopens it; consuming closed cap warns.
+    let reopened = fixture
+        .call(
+            &planner,
+            "add_intent",
+            json!({"intents": [{
+                "summary": "probe admin header rewrite 3",
+                "consumes": [cap_id],
+                "new_evidence": "origin ip discovered",
+                "reopen_reason": "direct host bypasses cloudflare",
+            }]}),
+        )
+        .await;
+    let reopened_val: Value = serde_json::from_str(&reopened.output).unwrap();
+    assert!(reopened_val["ids"][0].is_string(), "{reopened_val}");
+    assert_eq!(reopened_val["warnings"].as_array().unwrap().len(), 1);
+    assert!(fixture.workspace.read().hypotheses[&hyp_id].status.active());
+    // counterexample via upsert_hypothesis penalizes posterior.
+    let before_p = fixture.workspace.read().hypotheses[&hyp_id].posterior;
+    let ce = fixture
+        .call(
+            &planner,
+            "upsert_hypothesis",
+            json!({"id": hyp_id, "counterexample": "origin ip also returned 403"}),
+        )
+        .await;
+    assert!(ce.ok, "{}", ce.output);
+    assert!(fixture.workspace.read().hypotheses[&hyp_id].posterior < before_p);
+    // out-of-scope call records an egress denial fact visible in hypothesis_tree.
+    let denied = fixture
+        .call(
+            &worker,
+            "http",
+            json!({"method": "GET", "url": "http://blocked.test/admin"}),
+        )
+        .await;
+    assert!(!denied.ok);
+    let tree_res = fixture
+        .call(&planner, "hypothesis_tree", json!({"strategy": "voi"}))
+        .await;
+    assert!(tree_res.ok, "{}", tree_res.output);
+    let tree: Value = serde_json::from_str(&tree_res.output).unwrap();
+    assert!(tree["metrics"]["global_struggle_score"].is_number());
+    assert!(tree["recommendation"]["selected_id"].is_string());
+    assert_eq!(tree["capabilities"]["closed"].as_array().unwrap().len(), 1);
+    let denials = tree["egress_denials"].as_array().unwrap();
+    assert!(
+        denials
+            .iter()
+            .any(|d| d["host"] == "blocked.test" && d["state"] == "not_approved"),
+        "{denials:?}"
+    );
+}
+
+#[tokio::test]
+async fn coverage_mode_frontier_blocks_prove_goal_until_cells_covered_or_waived() {
+    let (fixture, _dir) = networked_fixture();
+    let (port, server) = local_server(
+        br#"{"service":"local laboratory","proof":"token-leak-verified"}"#,
+        "present",
+    )
+    .await;
+    let worker = fixture.worker();
+    let planner = fixture.planner();
+    // materialize a coverage-mode frontier for the task's in-scope loopback asset.
+    let (asset_id, goal_id) = {
+        let mut ws = fixture.workspace.write();
+        let company_id = ws.tasks[&fixture.task_id].company_id;
+        let goal_id = ws.open_goals(fixture.task_id)[0];
+        // remove any fixture-seeded assets so only 127.0.0.1 is materialized (5 cells).
+        ws.assets.retain(|_, a| a.company_id != company_id);
+        let asset_id = ws
+            .insert_asset(acedia_core::Asset::new(
+                company_id,
+                acedia_core::AssetKind::Ip,
+                "127.0.0.1",
+                None,
+            ))
+            .0;
+        let added = crate::coverage::configure_task_coverage(
+            &mut ws,
+            fixture.task_id,
+            "coverage",
+            "auth_access",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(added, 5);
+        (asset_id, goal_id)
+    };
+    // coverage_report includes the materialized Active-SLAM frontier.
+    let cov = fixture.call(&planner, "coverage_report", json!({})).await;
+    assert!(cov.ok, "{}", cov.output);
+    let cov_val = data(&cov.output);
+    assert_eq!(cov_val["frontier"]["open_count"], 5);
+    assert_eq!(cov_val["frontier"]["total_count"], 5);
+
+    // record real loopback traffic and register a quote-verified finding.
+    let get = fixture
+        .call(
+            &worker,
+            "http",
+            json!({"method": "GET", "url": format!("http://127.0.0.1:{port}/admin")}),
+        )
+        .await;
+    assert!(get.ok, "{}", get.output);
+    let exchange_id = get.traffic[0];
+    let rep = fixture
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "verified admin token exposure",
+                "class": "authn_bypass",
+                "poe": 3,
+                "severity": "high",
+                "summary": format!("GET http://127.0.0.1:{port}/admin leaks token"),
+                "evidence": ["\"proof\":\"token-leak-verified\""],
+                "asset_ids": [asset_id],
+                "traffic_ids": [exchange_id],
+                "goal_id": goal_id,
+            }),
+        )
+        .await;
+    assert!(rep.ok, "{}", rep.output);
+    let rep_val: Value = serde_json::from_str(&rep.output).unwrap();
+    assert_eq!(rep_val["verified_quotes"], true);
+    let finding_id: Id = rep_val["finding_id"].as_str().unwrap().parse().unwrap();
+    server.abort();
+    // prove_goal is refused while open frontier cells remain.
+    let blocked = fixture
+        .call(
+            &planner,
+            "prove_goal",
+            json!({"goal_id": goal_id, "finding_id": finding_id}),
+        )
+        .await;
+    assert!(!blocked.ok);
+    assert!(
+        blocked
+            .output
+            .contains("coverage mode requires 0 uncovered frontier cells"),
+        "{}",
+        blocked.output
+    );
+    // cover 4 risk areas via record_coverage and waive the 5th as operator.
+    for risk in [
+        "authn_bypass",
+        "session_mgmt",
+        "idor_bola",
+        "privilege_escalation",
+    ] {
+        let res = fixture
+            .call(
+                &worker,
+                "record_coverage",
+                json!({
+                    "asset_id": asset_id,
+                    "outcome": "no_issue_found",
+                    "evidence": "checked with recorded requests",
+                    "risk_area": risk,
+                }),
+            )
+            .await;
+        assert!(res.ok, "{}", res.output);
+        let v: Value = serde_json::from_str(&res.output).unwrap();
+        assert_eq!(v["frontier_updated"], 1);
+    }
+    crate::coverage::waive_frontier_cell(
+        &mut fixture.workspace.write(),
+        fixture.task_id,
+        "127.0.0.1",
+        "csrf_cors",
+        "",
+        "bearer-only api",
+        "operator",
+    )
+    .unwrap();
+    // with 0 open cells remaining, prove_goal succeeds.
+    let proved = fixture
+        .call(
+            &planner,
+            "prove_goal",
+            json!({"goal_id": goal_id, "finding_id": finding_id}),
+        )
+        .await;
+    assert!(proved.ok, "{}", proved.output);
+}
+
+#[tokio::test]
+async fn report_finding_suppresses_deterministic_and_advisory_duplicates_and_fails_open() {
+    let fixture = Fixture::new();
+    let worker = fixture.worker();
+    let asset_id = {
+        let mut ws = fixture.workspace.write();
+        let company_id = ws.tasks[&fixture.task_id].company_id;
+        ws.insert_asset(acedia_core::Asset::new(
+            company_id,
+            acedia_core::AssetKind::Ip,
+            "127.0.0.1",
+            None,
+        ))
+        .0
+    };
+    // first finding registers normally.
+    let first = fixture
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "SQLi in orders",
+                "class": "SQL-Injection",
+                "severity": "high",
+                "summary": "GET http://127.0.0.1/api/v1/orders?id=1",
+                "asset_ids": [asset_id],
+            }),
+        )
+        .await;
+    assert!(first.ok, "{}", first.output);
+    let first_val: Value = serde_json::from_str(&first.output).unwrap();
+    let first_fid = first_val["finding_id"].as_str().unwrap().to_owned();
+    let first_nid = first_val["node_id"].as_str().unwrap().to_owned();
+
+    // second finding with same normalized class + asset + path/param is deterministically suppressed.
+    let dup = fixture
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "Duplicate orders SQL injection",
+                "class": "sql injection",
+                "severity": "high",
+                "summary": "POST /api/v1/orders?id=99",
+                "asset_ids": [asset_id],
+            }),
+        )
+        .await;
+    assert!(dup.ok, "{}", dup.output);
+    let dup_val: Value = serde_json::from_str(&dup.output).unwrap();
+    assert_eq!(dup_val["duplicate"], true);
+    assert_eq!(dup_val["duplicate_of_finding_id"], first_fid);
+    assert_eq!(dup_val["duplicate_of_node_id"], first_nid);
+    assert_eq!(dup_val["source"], "fingerprint");
+    assert_eq!(fixture.workspace.read().findings.len(), 1);
+
+    // spin up a local loopback /v1/systemone mock server:
+    // request 1 flags a distinct-endpoint candidate as duplicate (conf 0.88);
+    // request 2 returns HTTP 500 to verify fail-open registration.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let reply_fid = first_fid.clone();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for idx in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = stream.read(&mut buf).await;
+            let resp = if idx == 0 {
+                let body = json!({
+                    "answers": {
+                        "duplicate_of": {
+                            "type": "choice",
+                            "choice": reply_fid,
+                            "confidence": 0.88
+                        }
+                    }
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nboom".to_owned()
+            };
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+    let triage = Arc::new(crate::duplicates::SystemOneClient::new(
+        format!("http://{addr}/v1"),
+        "decision-27b",
+        None,
+    ));
+    let rt_triage = fixture.runtime.clone().with_triage(triage, 0.5);
+
+    // advisory triage catches a differently worded duplicate on an alternate route.
+    let adv_dup = rt_triage
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "Orders lookup injection via search alias",
+                "class": "sqli",
+                "severity": "high",
+                "summary": "GET http://127.0.0.1/api/v1/orders-alias?q=1",
+                "asset_ids": [asset_id],
+            }),
+        )
+        .await;
+    assert!(adv_dup.ok, "{}", adv_dup.output);
+    let adv_val: Value = serde_json::from_str(&adv_dup.output).unwrap();
+    assert_eq!(adv_val["duplicate"], true);
+    assert_eq!(adv_val["source"], "triage");
+    assert_eq!(adv_val["duplicate_of_finding_id"], first_fid);
+    assert_eq!(adv_val["duplicate_of_node_id"], first_nid);
+    assert_eq!(fixture.workspace.read().findings.len(), 1);
+
+    // HTTP 500 from triage fails open and registers the finding normally.
+    let fail_open = rt_triage
+        .call(
+            &worker,
+            "report_finding",
+            json!({
+                "title": "Distinct XSS on profile",
+                "class": "xss",
+                "severity": "medium",
+                "summary": "GET http://127.0.0.1/profile?name=test",
+                "asset_ids": [asset_id],
+            }),
+        )
+        .await;
+    assert!(fail_open.ok, "{}", fail_open.output);
+    let fo_val: Value = serde_json::from_str(&fail_open.output).unwrap();
+    assert!(fo_val.get("duplicate").is_none(), "{fo_val}");
+    assert_eq!(fixture.workspace.read().findings.len(), 2);
+}
+
+#[tokio::test]
+async fn stateful_guard_lease_reentry_stale_reclaim_waiter_cap_and_table_cap() {
+    let fixture = Fixture::new();
+    let w1 = fixture.worker();
+    let mut w2 = fixture.worker();
+    w2.worker = "worker-2".into();
+    w2.intent_id = Some(Id::new_v4());
+
+    // 1. Holder acquires lease and may reenter without releasing the outer lease on inner drop.
+    let outer = super::exec::acquire_lease(&fixture.runtime, &w1, "127.0.0.1").unwrap();
+    {
+        let inner = super::exec::acquire_lease(&fixture.runtime, &w1, "127.0.0.1").unwrap();
+        drop(inner);
+    }
+    assert!(
+        fixture
+            .runtime
+            .leases
+            .lock()
+            .contains_key(&(fixture.task_id, "127.0.0.1".into())),
+        "reentrant drop must not release outer lease"
+    );
+    // competing worker is denied while w1 holds the lease.
+    assert!(matches!(
+        super::exec::acquire_lease(&fixture.runtime, &w2, "127.0.0.1"),
+        Err(ToolError::Denied(_))
+    ));
+    // lease_status shows the active lease.
+    let status = fixture
+        .call(&w1, "lease_status", json!({"host": "127.0.0.1"}))
+        .await;
+    assert!(status.ok, "{}", status.output);
+    let st_val: Value = serde_json::from_str(&status.output).unwrap();
+    assert_eq!(st_val["leases"].as_array().unwrap().len(), 1);
+    assert_eq!(st_val["leases"][0]["mine"], true);
+
+    // 2. Stale heartbeat is reclaimed immediately by w2.
+    {
+        let mut leases = fixture.runtime.leases.lock();
+        let entry = leases
+            .get_mut(&(fixture.task_id, "127.0.0.1".into()))
+            .unwrap();
+        entry.last_heartbeat = acedia_core::now() - super::exec::DEFAULT_LEASE_TTL - 10;
+    }
+    let reclaimed = super::exec::acquire_lease(&fixture.runtime, &w2, "127.0.0.1").unwrap();
+    assert_eq!(
+        fixture
+            .runtime
+            .leases
+            .lock()
+            .get(&(fixture.task_id, "127.0.0.1".into()))
+            .unwrap()
+            .holder,
+        "worker-2"
+    );
+    // dropping stale outer guard must NOT delete worker-2's reclaimed lease!
+    drop(outer);
+    assert_eq!(
+        fixture
+            .runtime
+            .leases
+            .lock()
+            .get(&(fixture.task_id, "127.0.0.1".into()))
+            .unwrap()
+            .holder,
+        "worker-2"
+    );
+    drop(reclaimed);
+
+    // 3. Waiter cap of 16 per (task, host) rejects the 17th waiter cleanly.
+    fixture.runtime.lease_waiters.lock().insert(
+        (fixture.task_id, "busy.test".into()),
+        super::exec::MAX_WAITERS_PER_HOST,
+    );
+    let waiter_err = super::exec::wait_for_lease(
+        &fixture.runtime,
+        &w1,
+        &json!({"host": "busy.test", "timeout_secs": 1}),
+    )
+    .await;
+    assert!(matches!(waiter_err, Err(ToolError::Denied(_))));
+    fixture.runtime.lease_waiters.lock().clear();
+
+    // 4. Table capacity of 1024 active lease keys rejects the 1025th distinct host.
+    let clock = acedia_core::now();
+    {
+        let mut leases = fixture.runtime.leases.lock();
+        leases.clear();
+        for i in 0..super::exec::MAX_LEASE_KEYS {
+            leases.insert(
+                (fixture.task_id, format!("h{i}.test")),
+                crate::runtime::Lease {
+                    holder: "worker-other".into(),
+                    intent_id: None,
+                    acquired_at: clock,
+                    last_heartbeat: clock,
+                    expires_at: clock + 900,
+                },
+            );
+        }
+    }
+    let cap_err = super::exec::acquire_lease(&fixture.runtime, &w1, "overflow.test");
+    assert!(matches!(cap_err, Err(ToolError::Denied(_))));
+}

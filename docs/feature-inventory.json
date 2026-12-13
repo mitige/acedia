@@ -41,7 +41,7 @@
       "id": "U004",
       "upstream": "server/auth.go`, `db/users.go`, `db/migrations/0029_users.sql",
       "behavior": "First-run setup, login, password change/logout, sessions and break-glass identity storage.",
-      "invariants": "Setup token goes only to stderr; bcrypt password 12 runes–72 bytes; seven-day HS256 bearer JWT with DB-backed `jti`, password version, expiry/revocation and disabled-user checks. Last enabled break-glass account cannot be disabled. `Authorization` only—no session in URL or cookie.",
+      "invariants": "Setup token goes only to stderr; bcrypt password 12 runes\u201372 bytes; seven-day HS256 bearer JWT with DB-backed `jti`, password version, expiry/revocation and disabled-user checks. Last enabled break-glass account cannot be disabled. `Authorization` only\u2014no session in URL or cookie.",
       "integrations": "`/setup`, `/login`, auth APIs; `ARTEX_JWT_KEY_DIR`, `ARTEX_TRUSTED_PROXIES`, session cache.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
@@ -53,7 +53,7 @@
       "upstream": "server/server.go` (CORS and SSE), `server/logsink.go`, `db/logs.go",
       "behavior": "Same-origin policy, SSE streams, persistent/live backend logs.",
       "invariants": "Bearer-authenticated SSE (EventSource polyfill in UI), strict same-origin or loopback-development exception; no arbitrary reflected origins. Logs restore recent DB rows into an in-memory stream.",
-      "integrations": "Chat/activity/logout streams, System → Logs.",
+      "integrations": "Chat/activity/logout streams, System \u2192 Logs.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
       "verification": [],
@@ -212,7 +212,7 @@
       "upstream": "server/server.go` (agent/conversation APIs), `server/triggers.go`, `db/triggers.go`, `db/conversation.go",
       "behavior": "Built-in/custom agent records, chat conversations, schedules and event triggers.",
       "invariants": "Custom agents share chat runtime, not planner role. Triggers on cron and findings have persisted enabled state/message and per-run error handling; standalone retester uses an independent conversation.",
-      "integrations": "System → Agent editor, Chat, finding events.",
+      "integrations": "System \u2192 Agent editor, Chat, finding events.",
       "acedia": "crates/acedia-runtime/src/lib.rs",
       "state": "in_progress",
       "verification": [
@@ -254,7 +254,7 @@
       "upstream": "agent/toolcatalog.go`, `server/server.go` (tool APIs), `db/tools.go",
       "behavior": "Built-in catalog seeds, DB descriptions/schema/default overrides, per-agent binding and custom tools.",
       "invariants": "Handler and key stay code-owned; DB changes prose/schema defaults and enabled/binding only. General Norma tools are not seeded; coverage tools disappear if coverage disabled. Scalar defaults only; array/object defaults are not merged.",
-      "integrations": "System → Tools, agent assembly, user custom tools.",
+      "integrations": "System \u2192 Tools, agent assembly, user custom tools.",
       "acedia": "crates/acedia-agent/src/tools.rs",
       "state": "in_progress",
       "verification": [
@@ -277,7 +277,7 @@
       "id": "U018",
       "upstream": "agent/assembly.go`, `server/assembly.go",
       "behavior": "Final tool assembly and deferred discovery.",
-      "invariants": "Base + host + skills/MCP/custom → DB filter/override → optional Tool RAG → finding workflow → panic guard. `mcp__server__tool` schemas are deferred; direct names are listed; skill-gated names unlock only after `Skill`. Tool handlers’ panic becomes an ordinary tool error.",
+      "invariants": "Base + host + skills/MCP/custom \u2192 DB filter/override \u2192 optional Tool RAG \u2192 finding workflow \u2192 panic guard. `mcp__server__tool` schemas are deferred; direct names are listed; skill-gated names unlock only after `Skill`. Tool handlers\u2019 panic becomes an ordinary tool error.",
       "integrations": "`agent_visibility`, `tools`, MCP and skills, shared browser.",
       "acedia": "crates/acedia-agent/src/runtime/mod.rs",
       "state": "in_progress",
@@ -364,7 +364,7 @@
       "id": "U024",
       "upstream": "agent/compaction.go`, `agent/coldgraph.go`, `db/digest.go",
       "behavior": "Cold exploration graph compression into digest nodes.",
-      "invariants": "Hot nodes are live intents, ancestors and direct children; only settled facts/intents become cold. After R=6 rounds, connected/shared-parent groups K≥2 are summarized; minor at 20, major at 8 digests. Signature reuse avoids LLM calls; commit-time liveness recheck prevents folding revived nodes.",
+      "invariants": "Hot nodes are live intents, ancestors and direct children; only settled facts/intents become cold. After R=6 rounds, connected/shared-parent groups K\u22652 are summarized; minor at 20, major at 8 digests. Signature reuse avoids LLM calls; commit-time liveness recheck prevents folding revived nodes.",
       "integrations": "Planner rounds, `expand_digest`, graph visualization.",
       "acedia": "crates/acedia-agent/src/compaction.rs",
       "state": "planned",
@@ -375,7 +375,7 @@
       "upstream": "agent/noa.go`, `agent/noa_budget.go",
       "behavior": "Optional experimental Norma noa context compression.",
       "invariants": "Mutually exclusive with built-in compaction; failure warns and falls back; preflight rejects protected context larger than model window.",
-      "integrations": "System Settings → `noa_compaction`, Norma `noaadapter`; archive under `data/noa`.",
+      "integrations": "System Settings \u2192 `noa_compaction`, Norma `noaadapter`; archive under `data/noa`.",
       "acedia": "crates/acedia-agent/src/compaction.rs",
       "state": "planned",
       "verification": []
@@ -396,13 +396,19 @@
       "behavior": "Tags untrusted content and guards prompt-injection across worker/planner/digest paths.",
       "invariants": "Nonce-tagged boundary defaults on and can only be disabled explicitly; target output is data, cannot create goals/scope/approval; code-owned tails cannot be edited away.",
       "integrations": "All tool output, MCP text, traffic, worker summaries, third-party scanner input.",
-      "acedia": "crates/acedia-agent/src/runtime/mod.rs",
-      "state": "in_progress",
+      "acedia": "crates/acedia-agent/src/envelope.rs",
+      "state": "implemented",
       "verification": [
+        "acedia_agent::envelope::tests::data_envelope_frames_and_neutralizes_embedded_markers",
+        "acedia_agent::envelope::tests::explicit_disable_leaves_payload_unframed",
+        "acedia_agent::envelope::tests::overview_sections_separate_operator_fields_from_derived_frames",
+        "acedia_agent::engine::tests::data_envelope_frames_planner_worker_and_chat_and_neutralizes_embedded_markers",
+        "acedia_agent::engine::tests::the_planner_of_a_later_task_reads_the_lessons_of_earlier_ones_as_data",
         "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline",
         "acedia_agent::prompts::tests::code_owned_tails_are_always_present"
       ],
-      "remaining": "target-derived tool output is framed with a nonce boundary before the model reads it and the prompt tails are code-owned; the planner digest path and mcp text envelopes are not built"
+      "remaining": null,
+      "note": "code-owned per-message DataEnvelope frames planner overviews/lessons/trees/continuations/denials/frontiers, worker intent_context, main-agent chat, closing rounds and mcp text while neutralizing embedded ACEDIA_DATA stems; operator task/goals/instructions remain outside the envelope"
     },
     {
       "id": "U028",
@@ -435,20 +441,24 @@
       "id": "U030",
       "upstream": "agent/failloop.go`, `agent/antipoll.go`, `agent/gate_constant.go",
       "behavior": "Detect deterministic failure, polling, gate-constant and sweep loops.",
-      "invariants": "Same tool+input+error three times stops unless later success; identical read-only response three times interleaved with sleep stops; gate detector requires ≥3 repeated same host/path/status observations; budget-wrapup refusal is excluded.",
+      "invariants": "Same tool+input+error three times stops unless later success; identical read-only response three times interleaved with sleep stops; gate detector requires \u22653 repeated same host/path/status observations; budget-wrapup refusal is excluded.",
       "integrations": "Capture hooks, operator handoff, facts.",
-      "acedia": "crates/acedia-agent/src/runtime/graph.rs",
-      "state": "in_progress",
+      "acedia": "crates/acedia-agent/src/loops.rs",
+      "state": "implemented",
       "verification": [
+        "acedia_agent::loops::tests::fail_loop_trips_on_three_identical_failures_clears_on_success_and_skips_wrapup",
+        "acedia_agent::loops::tests::poll_loop_trips_on_three_identical_read_only_polls_with_sleep",
+        "acedia_agent::loops::tests::gate_constant_records_fact_closes_hypothesis_and_trips_sweep_loop",
+        "acedia_agent::engine::tests::worker_loop_guards_escalate_fail_loop_poll_loop_and_gate_constant_sweep",
         "acedia_agent::runtime::tests::repeated_directions_without_a_finding_are_stagnation",
         "acedia_agent::runtime::tests::hypotheses_absorb_verified_evidence_and_drive_sub_objectives"
       ],
-      "remaining": "direction fingerprints flag three repeated no-yield attempts, duplicate open intents are refused and flat verbal evidence stalls a hypothesis; polling loops, gate-constant sweeps and operator handoff on loop detection are missing"
+      "remaining": null
     },
     {
       "id": "U031",
       "upstream": "agent/budget.go`, `server/engine_budget.go",
-      "behavior": "Optional task→intent→planner token/turn budgets.",
+      "behavior": "Optional task\u2192intent\u2192planner token/turn budgets.",
       "invariants": "Tokens=input+output exactly once per metered LLM call (cache buckets not added again); child limit=min(own, parent remaining). Reserve=max(5%, 20k tokens/2 turns); default worker estimate 50k/10 turns, planner 10k/2; forced settlement max 4 turns. Restores lifetime spend from `llm_usage`.",
       "integrations": "`ARTEX_TASK_BUDGET_*`, `ARTEX_INTENT_BUDGET_*`; off/unlimited by default.",
       "acedia": "crates/acedia-core/src/model.rs",
@@ -522,17 +532,22 @@
       "id": "U035",
       "upstream": "db/coverage_frontier.go`, `agent/coverage_frontier.go",
       "behavior": "Coverage-mode Active-SLAM frontier and waivers.",
-      "invariants": "Cells=(surface,risk_area,actor), max 2,000/task and 32 risk classes; materialized from in-scope assets×configured+goal classes. `untested` and `running` are open; goal proof/goal_met cannot close coverage mode with open cells unless operator waives with reason. Profiles `web_api`, `auth_access`, `recon_surface`.",
+      "invariants": "Cells=(surface,risk_area,actor), max 2,000/task and 32 risk classes; materialized from in-scope assets\u00d7configured+goal classes. `untested` and `running` are open; goal proof/goal_met cannot close coverage mode with open cells unless operator waives with reason. Profiles `web_api`, `auth_access`, `recon_surface`.",
       "integrations": "Task create/coverage UI, `record_coverage`, reports/MCP.",
       "acedia": "crates/acedia-agent/src/coverage.rs",
-      "state": "planned",
-      "verification": []
+      "state": "in_progress",
+      "verification": [
+        "acedia_agent::coverage::tests::profiles_caps_materialization_waivers_and_completion_blocker_work",
+        "acedia_agent::coverage::tests::frontier_enforces_2000_cell_cap_per_task",
+        "acedia_agent::runtime::tests::coverage_mode_frontier_blocks_prove_goal_until_cells_covered_or_waived"
+      ],
+      "remaining": "coverage frontier materialization, 2,000-cell/32-class caps, built-in profiles, record_coverage/coverage_report/prove_goal/met_goals integration, planner prompt framing and operator waivers work in the agent runtime; desktop task form and cli flags for coverage mode and cell waivers are not yet exposed"
     },
     {
       "id": "U036",
       "upstream": "agent/discovery_gate.go`, `agent/fact_scope.go`, `agent/fact_input*.go",
       "behavior": "Evidence gates for route exhaustion and facts.",
-      "invariants": "Exhaustion requires five checks: real wordlist ≥50 entries, nested paths, parameters, method matrix, static docs/JS review. Facts validate source/provenance and scope; `target_response` alone cannot prove goals.",
+      "invariants": "Exhaustion requires five checks: real wordlist \u226550 entries, nested paths, parameters, method matrix, static docs/JS review. Facts validate source/provenance and scope; `target_response` alone cannot prove goals.",
       "integrations": "`record_coverage`, `record_fact`, discovery facts.",
       "acedia": "crates/acedia-agent/src/runtime/write.rs",
       "state": "in_progress",
@@ -548,8 +563,14 @@
       "invariants": "SHA-256 over normalized vuln class + sorted assets/host + endpoint/params, ambiguous axes skip matching. Advisory `/v1/systemone` ranks max 10 candidates; threshold default .5; failures fail open; dismissed findings are ignored; IDs are disambiguated.",
       "integrations": "Findings across related/shared-asset tasks, triage settings.",
       "acedia": "crates/acedia-agent/src/duplicates.rs",
-      "state": "planned",
-      "verification": []
+      "state": "implemented",
+      "verification": [
+        "acedia_agent::duplicates::tests::three_axis_fingerprint_matches_equivalent_findings_and_skips_ambiguous_axes",
+        "acedia_agent::duplicates::tests::dedup_ignores_dismissed_findings_and_matches_across_shared_asset_tasks",
+        "acedia_agent::duplicates::tests::systemone_client_disambiguates_ids_honors_threshold_and_fails_open",
+        "acedia_agent::runtime::tests::report_finding_suppresses_deterministic_and_advisory_duplicates_and_fails_open"
+      ],
+      "remaining": null
     },
     {
       "id": "U038",
@@ -619,13 +640,13 @@
       "invariants": "Explicit node/intent IDs and task identity, related assets/facts/traces bounded by budgets; helps planner/worker avoid reading whole graph into prompt.",
       "integrations": "`task_brief`, `get_intent_context`, side-question context.",
       "acedia": "crates/acedia-agent/src/runtime/graph.rs",
-      "state": "in_progress",
+      "state": "implemented",
       "verification": [
         "acedia_agent::runtime::tests::a_worker_reads_a_bounded_brief_instead_of_the_graph",
         "acedia_agent::runtime::tests::a_worker_pages_through_the_evidence_of_its_direction",
+        "acedia_agent::runtime::tests::task_brief_exposes_host_leases_capabilities_and_add_intent_guards_active_leases",
         "acedia_agent::engine::tests::worker_tool_calls_execute_through_the_runtime"
-      ],
-      "remaining": "the brief lists no host lease status and no capability lists, because acedia has neither host mutation leases nor capability nodes. each of those is tracked by its own row. a worker reads the whole of a node through node_detail"
+      ]
     },
     {
       "id": "U043",
@@ -634,16 +655,19 @@
       "invariants": "Structured facts have source/confidence and lineage, not silently promoted to scope or findings. Denials provide separate network-policy signal rather than connectivity guesses.",
       "integrations": "Exploration blackboard, planner facts and coverage.",
       "acedia": "crates/acedia-core/src/hypothesis.rs",
-      "state": "in_progress",
+      "state": "implemented",
       "verification": [
         "acedia_core::hypothesis::tests::verified_evidence_carries_full_weight_and_verbal_evidence_is_damped",
         "acedia_core::hypothesis::tests::two_flat_verbal_edits_stall_a_branch_and_verified_evidence_clears_it",
         "acedia_core::hypothesis::tests::and_gates_need_every_child_and_or_gates_the_best_one",
         "acedia_core::hypothesis::tests::a_blocked_leaf_splits_into_three_tool_bound_children",
         "acedia_core::hypothesis::tests::routing_follows_fixed_precedence",
-        "acedia_agent::runtime::tests::hypotheses_absorb_verified_evidence_and_drive_sub_objectives"
-      ],
-      "remaining": "hypotheses form a typed tree with damped log-odds evidence, near-duplicate detection, and/or sub-objectives with bottom-up solvability, on-demand three-way splits and four-way routing, and capabilities are structured facts. the routing was compared with the reference reasoning project: a nearly spent budget abstains only below a firm belief, two or more strong beliefs without verified evidence are verified first, and belief split almost evenly asks a human. not ported from the reference: stale-evidence, barrier-hit, context-pollution and bad-basin triggers, the struggle score, barrier rules, portfolio selection and a human-question ticket workflow. observed network denials are not yet recorded as facts"
+        "acedia_core::hypothesis::tests::solve_anything_backprop_barriers_counterexamples_portfolio_and_tickets_work",
+        "acedia_agent::egress_denials::tests::sanitize_rejects_injection_and_normalizes_valid_hosts",
+        "acedia_agent::egress_denials::tests::egress_denial_facts_track_approval_transitions_and_render_in_envelope",
+        "acedia_agent::runtime::tests::hypotheses_absorb_verified_evidence_and_drive_sub_objectives",
+        "acedia_agent::runtime::tests::closed_hypothesis_blocks_direction_variants_and_egress_denials_wire_into_tree"
+      ]
     },
     {
       "id": "U044",
@@ -830,7 +854,7 @@
       "id": "U052",
       "upstream": "db/findings.go`, `db/finding_verification.go`, `report/quality.go",
       "behavior": "Proof-level, verification status and rationale/counterevidence semantics.",
-      "invariants": "PoE 0–4; L3 minimum for verified. `missing row`, `lookup failed`, and “row exists but unverified” remain distinct. Evidence/report versions differing means stale report.",
+      "invariants": "PoE 0\u20134; L3 minimum for verified. `missing row`, `lookup failed`, and \u201crow exists but unverified\u201d remain distinct. Evidence/report versions differing means stale report.",
       "integrations": "Findings export, task report, report writer validation.",
       "acedia": "crates/acedia-core/src/evidence.rs",
       "state": "in_progress",
@@ -854,7 +878,7 @@
     {
       "id": "U053",
       "upstream": "db/finding_traffic.go`, `db/finding_traffic_archive.go`, `db/finding_assets.go",
-      "behavior": "Ordered many-to-many finding↔asset and finding↔traffic evidence links.",
+      "behavior": "Ordered many-to-many finding\u2194asset and finding\u2194traffic evidence links.",
       "invariants": "Evidence roles baseline/proof/verification/supporting; ordered notes and versioned optimistic conflict checks; same binding append is idempotent and does not overwrite note; inherited evidence read-only.",
       "integrations": "Finding detail, exports, `prove_goal`.",
       "acedia": "crates/acedia-agent/src/runtime/bindings.rs",
@@ -1118,7 +1142,7 @@
       "upstream": "traffic/external.go`, `server/traffic_ingest.go`, `extension/*",
       "behavior": "Browser debugger extension ingests operator-driven tab traffic.",
       "invariants": "Manifest V3 debugger/storage/tabs/all_urls; batches 10 (API max50), body cap256KiB, max500 in-flight requests, skips binary MIME and strips credentials from query; unsent in-memory queue is lost on browser restart. Server 32MiB request cap.",
-      "integrations": "Chrome extension → `POST /api/traffic/ingest`.",
+      "integrations": "Chrome extension \u2192 `POST /api/traffic/ingest`.",
       "acedia": "crates/acedia-net/src/traffic.rs",
       "state": "in_progress",
       "verification": [],
@@ -1165,7 +1189,7 @@
       "id": "U069",
       "upstream": "traffic/identity_diff.go",
       "behavior": "Compares two recorded authorization-test exchanges.",
-      "invariants": "No network or credential/body values returned; compares method/URL/noncredential headers/body/status and top-level JSON field names; body≤1MiB; gzip/zlib/Brotli decoded; large JSON IDs precise. Incomplete or rewritten evidence blocks body comparison; never proves IDOR by itself.",
+      "invariants": "No network or credential/body values returned; compares method/URL/noncredential headers/body/status and top-level JSON field names; body\u22641MiB; gzip/zlib/Brotli decoded; large JSON IDs precise. Incomplete or rewritten evidence blocks body comparison; never proves IDOR by itself.",
       "integrations": "`diff_identity`, `docs/identity-diff.md`.",
       "acedia": "crates/acedia-net/src/identity.rs",
       "state": "in_progress",
@@ -1182,7 +1206,7 @@
       "id": "U070",
       "upstream": "traffic/fts_queue.go",
       "behavior": "Asynchronous body full-text indexing.",
-      "invariants": "Only unsensitive unrewritten-or-provenance-appropriate content is indexed; deletion/GC cleans queue; full-text query requires body term length≥3 and host constraint.",
+      "invariants": "Only unsensitive unrewritten-or-provenance-appropriate content is indexed; deletion/GC cleans queue; full-text query requires body term length\u22653 and host constraint.",
       "integrations": "`traffic_search`, Traffic filters.",
       "acedia": "crates/acedia-agent/src/runtime/traffic.rs",
       "state": "in_progress",
@@ -1272,7 +1296,7 @@
       "upstream": "intercept/alwaysallow_denylist.go",
       "behavior": "Prevents unsafe persistent argv allow rules.",
       "invariants": "Allow applies only Bash single simple commands and exact derived prefixes. Interpreters, launchers, package managers, VCS, scanners, orchestration and destructive programs are code-denylisted independent of DB.",
-      "integrations": "“Always allow” approval action, seeded persistent tool guard.",
+      "integrations": "\u201cAlways allow\u201d approval action, seeded persistent tool guard.",
       "acedia": "crates/acedia-core/src/guard.rs",
       "state": "implemented",
       "verification": [
@@ -1353,7 +1377,7 @@
       "id": "U081",
       "upstream": "guard/guard.go`, `intercept/closed_judge.go",
       "behavior": "Wires global + task rules, target gate, optional judge and audit/failure attribution.",
-      "invariants": "Planner/mainagent target-only mode uses built-in deny+target gate only; workers/chat use full rules and 2,000-entry audit ring. Deterministic rule match outranks fallback model; fallback require labels required+pass+caution supported; require label unsupported→caution.",
+      "invariants": "Planner/mainagent target-only mode uses built-in deny+target gate only; workers/chat use full rules and 2,000-entry audit ring. Deterministic rule match outranks fallback model; fallback require labels required+pass+caution supported; require label unsupported\u2192caution.",
       "integrations": "`intercept`, `agent.session` pre/post hooks.",
       "acedia": "crates/acedia-agent/src/runtime/exec.rs",
       "state": "implemented",
@@ -1395,7 +1419,7 @@
       "id": "U083",
       "upstream": "intercept/risk.go",
       "behavior": "Deterministic pending-action risk display.",
-      "invariants": "0–100 low<30/medium30–69/high≥70; additive shell patterns, base shell10, destructive+60, scanners+30, file writes30 (+40 sensitive), unknown/MCP≥30. Score recomputed at read, not stored.",
+      "invariants": "0\u2013100 low<30/medium30\u201369/high\u226570; additive shell patterns, base shell10, destructive+60, scanners+30, file writes30 (+40 sensitive), unknown/MCP\u226530. Score recomputed at read, not stored.",
       "integrations": "Approval UI, judge/Telegram summaries.",
       "acedia": "crates/acedia-core/src/risk.rs",
       "state": "implemented",
@@ -1420,11 +1444,13 @@
       "invariants": "Default on; mutation requires a recorded read-only baseline; lease heartbeat default TTL900s (>Norma600s tool timeout), stale reclaim; reentrant same holder, queue caps1024/waiter16; `wait_for_lease` default120s cap300s.",
       "integrations": "Bash/custom HTTP/WebFetch, `lease_status`, `wait_for_lease`.",
       "acedia": "crates/acedia-agent/src/runtime/exec.rs",
-      "state": "in_progress",
+      "state": "implemented",
       "verification": [
-        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline"
+        "acedia_agent::runtime::tests::http_records_evidence_and_mutations_need_a_baseline",
+        "acedia_agent::runtime::tests::task_brief_exposes_host_leases_capabilities_and_add_intent_guards_active_leases",
+        "acedia_agent::runtime::tests::stateful_guard_lease_reentry_stale_reclaim_waiter_cap_and_table_cap"
       ],
-      "remaining": "a mutating request needs a completed read-only baseline and holds one mutation lease per task and host, with lease_status and wait_for_lease bounded; queue caps and stale-lease reclaim beyond expiry are missing"
+      "remaining": null
     },
     {
       "id": "U085",
@@ -1449,7 +1475,7 @@
       "id": "U086",
       "upstream": "db/intercept_execution.go`, `db/intercept_detail.go`, `db/intercept.go",
       "behavior": "Immutable approval history, execution focus and sanitized audit details.",
-      "invariants": "Single-use pending→terminal transition; preserves rule name/config digest, timeout, exact tool input, target snapshot, actor class, rule revision; late/duplicate decisions cannot reopen. Model/user timeouts are distinguished from operator denials.",
+      "invariants": "Single-use pending\u2192terminal transition; preserves rule name/config digest, timeout, exact tool input, target snapshot, actor class, rule revision; late/duplicate decisions cannot reopen. Model/user timeouts are distinguished from operator denials.",
       "integrations": "Approval Records, task/chat approval drawer, exports.",
       "acedia": "crates/acedia-runtime/src/approvals.rs",
       "state": "in_progress",
@@ -1476,7 +1502,7 @@
       "id": "U087",
       "upstream": "sandbox/types.go`, `sandbox/validate.go`, `sandbox/client.go`, `sandbox/runner.go",
       "behavior": "Runner protocol, config, auth and bounded Exec API.",
-      "invariants": "`required` default, `off` explicit degraded; token mandatory and constant-time compared on every endpoint; direct Unix Docker socket only, ambient proxy off; API bodies≤1MiB, responses≤4MiB, exec streams≤1MiB each, timeout≤1h. Retry only DNS/dial and GET 5xx.",
+      "invariants": "`required` default, `off` explicit degraded; token mandatory and constant-time compared on every endpoint; direct Unix Docker socket only, ambient proxy off; API bodies\u22641MiB, responses\u22644MiB, exec streams\u22641MiB each, timeout\u22641h. Retry only DNS/dial and GET 5xx.",
       "integrations": "`/v1/health`, `/exec`, `/kill`, `DELETE`, `/mcp`.",
       "acedia": "crates/acedia-net/src/runner.rs",
       "state": "planned",
@@ -1522,7 +1548,7 @@
       "id": "U091",
       "upstream": "cmd/artex-exec-wrap/main.go`, `cmd/artex-nmap/main.go",
       "behavior": "Worker-process supervision and proxy-only TCP connect scanning.",
-      "invariants": "Wrapper reaps children, kills uid with signal escalation and direct exec timeout. nmap supports only connect mode; scans ≤1024 targets×ports, default16 in flight; open only on successful SOCKS connect, everything else `inconclusive`, never inferred closed/filtered; raw SYN/UDP/ICMP rejected.",
+      "invariants": "Wrapper reaps children, kills uid with signal escalation and direct exec timeout. nmap supports only connect mode; scans \u22641024 targets\u00d7ports, default16 in flight; open only on successful SOCKS connect, everything else `inconclusive`, never inferred closed/filtered; raw SYN/UDP/ICMP rejected.",
       "integrations": "Worker image `PATH`, egress SOCKS5, Nmap XML ingest.",
       "acedia": "crates/acedia-net/src/execwrap.rs",
       "state": "planned",
@@ -1606,7 +1632,7 @@
       "id": "U098",
       "upstream": "agent/bedrock_gateway.go",
       "behavior": "Adapts Anthropic Messages requests to AWS Bedrock InvokeModel and compatible Chat Completions gateways.",
-      "invariants": "HTTPS required except localhost HTTP, bearer required; custom headers≤8KiB/20, reserved auth/host/API fields rejected. AWS eventstream decode, thinking disable maps seven Bedrock fields plus type; on Anthropic-body rejection switches once to Chat Completions shape, never host redirect.",
+      "invariants": "HTTPS required except localhost HTTP, bearer required; custom headers\u22648KiB/20, reserved auth/host/API fields rejected. AWS eventstream decode, thinking disable maps seven Bedrock fields plus type; on Anthropic-body rejection switches once to Chat Completions shape, never host redirect.",
       "integrations": "Optional provider API key/proxy/custom endpoint.",
       "acedia": "crates/acedia-llm/src/transport.rs",
       "state": "in_progress",
@@ -1703,7 +1729,7 @@
       "upstream": "db/config.go`, `db/llmretry.go`, `db/llm_usage.go",
       "behavior": "Persistent LLM profile/retry/usage model.",
       "invariants": "Stores formats, API base/key/proxy/thinking/stream/window/max output/affinity/retry and priority. Cost breakdown includes input/output/cache read/cache write/agent. Default retries follow SDK with globally and per-profile bounded overrides.",
-      "integrations": "System → LLM, tasks, dashboard, LLM judge/failover.",
+      "integrations": "System \u2192 LLM, tasks, dashboard, LLM judge/failover.",
       "acedia": "crates/acedia-core/src/store.rs",
       "state": "in_progress",
       "verification": [
@@ -1780,7 +1806,7 @@
       "id": "U110",
       "upstream": "notify/email.go",
       "behavior": "SMTP email with implicit TLS or STARTTLS and complete HTML message.",
-      "invariants": "Dial10s/session45s, TLS≥1.2, never sends SMTP auth on unencrypted connection unless localhost library exception; 4xx retry vs 5xx permanent; RFC2047 subject and base64 wrapped body prevents dot-stuffing. Internal-address dial guard applies to SMTP too.",
+      "invariants": "Dial10s/session45s, TLS\u22651.2, never sends SMTP auth on unencrypted connection unless localhost library exception; 4xx retry vs 5xx permanent; RFC2047 subject and base64 wrapped body prevents dot-stuffing. Internal-address dial guard applies to SMTP too.",
       "integrations": "SMTP host/port/credentials/recipients.",
       "acedia": "crates/acedia-integrations/src/notify.rs",
       "state": "planned",
@@ -1821,7 +1847,7 @@
       "id": "U114",
       "upstream": "server/dnslog.go",
       "behavior": "Global Interactsh-compatible DNSLog/OAST allocation and polling.",
-      "invariants": "Requires one configured server+callback domain; no public discovery/fallback, redirect following, HTTP downgrade or ambient proxy. Per-owner16/global128 sessions,1h TTL in memory, response2MiB; `create/poll/close`, poll≤16 events/24KiB, bounded field clipping.",
+      "invariants": "Requires one configured server+callback domain; no public discovery/fallback, redirect following, HTTP downgrade or ambient proxy. Per-owner16/global128 sessions,1h TTL in memory, response2MiB; `create/poll/close`, poll\u226416 events/24KiB, bounded field clipping.",
       "integrations": "System Settings DNSLog, `dnslog` tool, global code-owned OAST prompt policy.",
       "acedia": "crates/acedia-runtime/src/lib.rs",
       "state": "planned",
@@ -1875,7 +1901,7 @@
       "id": "U119",
       "upstream": "archivestore/s3.go`, `server/task_archive_remote.go",
       "behavior": "Optional S3-compatible cold task archive backend and recovery journal.",
-      "invariants": "No unencrypted mode; SSE-S3 default or KMS ARN validation; HTTPS endpoint except loopback test; full-object size+SHA256+encryption metadata readback, ETag-pinned ranged chunks≤8MiB/5 attempts. Outbox never deletes only local package before DB/object invariants allow; crash recovery cleans uncommitted versions.",
+      "invariants": "No unencrypted mode; SSE-S3 default or KMS ARN validation; HTTPS endpoint except loopback test; full-object size+SHA256+encryption metadata readback, ETag-pinned ranged chunks\u22648MiB/5 attempts. Outbox never deletes only local package before DB/object invariants allow; crash recovery cleans uncommitted versions.",
       "integrations": "AWS SDK credentials or instance roles, `artex-archive-check`.",
       "acedia": "crates/acedia-integrations/src/archives.rs",
       "state": "planned",
@@ -1906,7 +1932,7 @@
       "id": "U122",
       "upstream": "enrich/enrich.go",
       "behavior": "Non-LLM asynchronous DNS/HTTP asset enrichment.",
-      "invariants": "Queue1024, per asset 5-minute cooldown, default4 workers; A/AAAA/CNAME via dnsx only with explicit/system resolver (no public hardcode), HTTP body≤1MiB and no redirect. Same target/scope/pinned dial and egress controls; DNS resolver itself is separate egress boundary.",
+      "invariants": "Queue1024, per asset 5-minute cooldown, default4 workers; A/AAAA/CNAME via dnsx only with explicit/system resolver (no public hardcode), HTTP body\u22641MiB and no redirect. Same target/scope/pinned dial and egress controls; DNS resolver itself is separate egress boundary.",
       "integrations": "`ARTEX_DNS_RESOLVERS`, asset graph, capture proxy.",
       "acedia": "crates/acedia-integrations/src/enrich.rs",
       "state": "planned",
