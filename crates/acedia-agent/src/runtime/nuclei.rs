@@ -384,13 +384,26 @@ pub(crate) async fn nuclei_scan(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if guard.intercept("nuclei", &format!("\"{program}\" -jsonl -silent"))
-        == acedia_core::guard::InterceptDecision::DenyByRule
-    {
-        return Err(ToolError::Denied(
-            "an intercept rule denies the nuclei scanner".into(),
-        ));
+    let scanned = format!("\"{program}\" -jsonl -silent");
+    // the decision on the scan is kept with the decisions on commands.
+    if guard.intercept("nuclei", &scanned) == acedia_core::guard::InterceptDecision::DenyByRule {
+        let reason = "an intercept rule denies the nuclei scanner";
+        runtime.record_decision(
+            ctx,
+            "nuclei",
+            acedia_core::guard::AuditAction::Block,
+            reason,
+            &scanned,
+        );
+        return Err(ToolError::Denied(reason.into()));
     }
+    runtime.record_decision(
+        ctx,
+        "nuclei",
+        acedia_core::guard::AuditAction::Allow,
+        "",
+        &scanned,
+    );
 
     let stem = format!("nuclei-{}", Id::new_v4());
     let list = cwd.join(format!("{stem}-targets.txt"));

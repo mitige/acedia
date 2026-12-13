@@ -567,10 +567,60 @@ fn prior_decision(
         .cloned()
 }
 
-/// one simple command through the isolated executor. compound or dynamic
-/// shell syntax is refused, code-denied programs never pass on a persistent
-/// allow rule, and network commands need the scoped egress proxy.
+/// one simple command through the isolated executor. the final decision on
+/// the call is kept, and the result of the command is counted by its class.
 pub(crate) async fn bash(
+    runtime: &ToolRuntime,
+    ctx: &ToolContext,
+    args: &Value,
+) -> Result<HandlerOutput, ToolError> {
+    let command = text(args, "command").unwrap_or_default().to_owned();
+    let result = run_bash(runtime, ctx, args).await;
+    // only the final decision is kept. a call that a rule allowed and the
+    // gate then stopped is one block.
+    match &result {
+        Ok(_) => runtime.record_decision(
+            ctx,
+            "bash",
+            acedia_core::guard::AuditAction::Allow,
+            "",
+            &command,
+        ),
+        Err(ToolError::Denied(reason)) => runtime.record_decision(
+            ctx,
+            "bash",
+            acedia_core::guard::AuditAction::Block,
+            reason,
+            &command,
+        ),
+        // a call that was refused before the guard, for a malformed input or
+        // a missing capability, is no decision of the guard.
+        Err(_) => {}
+    }
+    // only a command that ran leaves a result to count. a call that waits
+    // for an operator, was refused or could not run has none.
+    match &result {
+        Ok(output) => {
+            // a command that ended with an error status failed, even though
+            // the tool call itself succeeded.
+            let failed = output
+                .value
+                .get("status")
+                .and_then(Value::as_i64)
+                .is_some_and(|status| status != 0);
+            runtime.attribute(acedia_core::guard::failure_class(
+                &output.value.to_string(),
+                failed,
+            ));
+        }
+        Err(ToolError::Failed(_)) => runtime.attribute("error"),
+        _ => {}
+    }
+    result
+}
+
+/// the command itself, before its decision and its result are recorded.
+async fn run_bash(
     runtime: &ToolRuntime,
     ctx: &ToolContext,
     args: &Value,
@@ -606,6 +656,19 @@ pub(crate) async fn bash(
         )));
     };
     let task = task_of(runtime, ctx)?;
+    // the planner and the main agent run under the narrower guard. a program
+    // that can run arbitrary code or cause unbounded damage is stopped for
+    // them, where a worker may bring it to an operator. no rule of the
+    // operator and no judge is applied to them.
+    if ctx.role.target_only() {
+        if always_allow_denied(&single.argv[0]) {
+            return Err(ToolError::Denied(
+                "this program can run arbitrary code or cause unbounded damage, and the planner may not run it"
+                    .into(),
+            ));
+        }
+        return gated_bash(runtime, ctx, single, &program, &task, args, development).await;
+    }
     // intercept rules: deny wins, then a stored decision, then operator approval.
     let guard = acedia_core::Guard {
         rules: runtime.rules.read().clone(),
@@ -721,9 +784,24 @@ pub(crate) async fn bash(
         }
         InterceptDecision::AllowByRule | InterceptDecision::AllowByTurbo => {}
     }
+    gated_bash(runtime, ctx, single, &program, &task, args, development).await
+}
+/// the target gate and the execution, shared by the full guard and by the
+/// narrower one. a host that a rule denies is stopped first. a host that no
+/// rule names is granted only through a request, unless the operator turned
+/// the target gate of the task off.
+async fn gated_bash(
+    runtime: &ToolRuntime,
+    ctx: &ToolContext,
+    single: &acedia_core::guard::SimpleCommand,
+    program: &std::path::Path,
+    task: &acedia_core::Task,
+    args: &Value,
+    development: bool,
+) -> Result<HandlerOutput, ToolError> {
     let targets = declared_targets(&single.argv);
     for host in &targets {
-        match evaluate_scope(&task.scope, host, true) {
+        match evaluate_scope(&task.scope, host, task.target_gate) {
             GateDecision::Deny => {
                 return Err(ToolError::Denied(format!(
                     "{host} is denied by a scope rule"

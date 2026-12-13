@@ -82,6 +82,8 @@ acedia --home /path/to/copy task gate <task-id> --on
 
 the change is tied to the task as it was selected: a task that changed in the meantime is refused. each change leaves an audit row.
 
+with the gate off, a command that names a host no rule names goes past the gate without a request, as a request through the proxy does. no rule is added for the host. the command still needs the recording proxy of its task before it may reach the network.
+
 ### the posture of the unfinished tasks
 
 the tasks panel warns when unfinished tasks are without a target gate or run in turbo mode, for example `2 unfinished tasks without a target gate, 1 of them by the operator's choice`. a finished, failed, timed out or archived task is not counted. a task whose gate was turned off is one of the tasks without a gate, and the warning says how many of them are the operator's choice. turbo is counted on its own, because it leaves the gate as it is.
@@ -91,6 +93,16 @@ acedia --home /path/to/copy task posture
 ```
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
+
+### decisions on tool calls
+
+every decision on a command is kept, newest last, up to two thousand of them. only the final decision of a call is kept: a command that a rule allowed and the target gate then stopped is one block. a command with no readable text, or one that was refused before any rule was consulted, leaves no entry.
+
+the approvals panel of the desktop has a `decisions` view. it lists the eight newest decisions of the selected task with the command and, for a block, the reason. a command that looks as if it carries a secret is withheld there, as it is in the requests. the same view counts the results of commands since the application started: how many went well, how many ended with an error, and how many were refused by the target. a planner can read the last count and change its approach instead of trying again at a filter.
+
+### the narrower guard of the planner
+
+the planner and the main agent, who answers the operator in the chat, run under a narrower guard than a worker. a program that can run arbitrary code or cause unbounded damage is stopped for them, where a worker may bring such a command to an operator. no rule of the operator and no judge is applied to them. their calls pass through the built-in denials and the target gate alone, and a call that passes leaves no entry among the decisions.
 
 ### the judge
 

@@ -13,7 +13,7 @@ mod write;
 
 use crate::memory::{MemoryBook, MemoryEntry};
 use crate::tools::{AgentRole, ToolCatalog};
-use acedia_core::guard::SecretBox;
+use acedia_core::guard::{AuditAction, AuditEntry, DECISION_RING_LIMIT, SecretBox};
 use acedia_core::model::{Approval, Id, NodeStatus, TaskPhase, Workspace, now};
 use acedia_core::{Database, EvidenceStore, InterceptRule};
 use acedia_net::{ExecutionBackend, ScopedHttpClient, TrafficBook};
@@ -422,6 +422,12 @@ pub struct ToolRuntime {
     /// decides. `None` when the operator configured none: such a command
     /// then waits for an operator.
     pub judge: Arc<RwLock<Option<String>>>,
+    /// the last decisions on tool calls of workers, newest last. a call of
+    /// the planner or of the main agent that passes leaves no entry.
+    decisions: Arc<Mutex<std::collections::VecDeque<AuditEntry>>>,
+    /// how many command results were refused by the target, failed or went
+    /// well.
+    attributions: Arc<Mutex<BTreeMap<&'static str, u64>>>,
 }
 
 /// the chain of the pool that holds the profile of the judge.
@@ -463,6 +469,8 @@ impl ToolRuntime {
             limits: ToolLimits::default(),
             proxy_link: None,
             judge: Arc::new(RwLock::new(None)),
+            decisions: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            attributions: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -522,6 +530,58 @@ impl ToolRuntime {
         self.run_root = Some(run_root);
         self.spill_root = Some(spill_root);
         self
+    }
+
+    /// keeps the final decision on one call of a tool. an allow of the
+    /// planner or of the main agent is not kept: their calls pass through
+    /// the built-in denials and the target gate alone. the ring keeps the
+    /// newest [`DECISION_RING_LIMIT`] entries.
+    pub fn record_decision(
+        &self,
+        ctx: &ToolContext,
+        tool: &str,
+        action: AuditAction,
+        reason: &str,
+        command: &str,
+    ) {
+        if action == AuditAction::Allow && ctx.role.target_only() {
+            return;
+        }
+        let mut decisions = self.decisions.lock();
+        if decisions.len() >= DECISION_RING_LIMIT {
+            decisions.pop_front();
+        }
+        decisions.push_back(AuditEntry {
+            at: acedia_core::now(),
+            task_id: Some(ctx.task_id),
+            tool: tool.to_owned(),
+            action,
+            reason: reason.to_owned(),
+            command: command.to_owned(),
+        });
+    }
+
+    /// the newest decisions on tool calls, at most `limit` of them, newest
+    /// first.
+    pub fn decisions(&self, limit: usize) -> Vec<AuditEntry> {
+        self.decisions
+            .lock()
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    /// counts one result of a command by its class.
+    pub fn attribute(&self, class: &'static str) {
+        *self.attributions.lock().entry(class).or_insert(0) += 1;
+    }
+
+    /// how many command results were refused by the target, failed or went
+    /// well.
+    pub fn attributions(&self) -> BTreeMap<&'static str, u64> {
+        self.attributions.lock().clone()
     }
 
     /// names the profile that answers as the judge, or removes it.

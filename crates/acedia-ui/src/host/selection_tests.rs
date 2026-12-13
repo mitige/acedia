@@ -1524,6 +1524,77 @@ fn the_models_panel_names_a_judge_in_two_steps_and_removes_it_at_once() {
 }
 
 #[test]
+fn the_approvals_panel_lists_recent_decisions_and_counts_command_results() {
+    use acedia_core::guard::{AuditAction, AuditEntry};
+    let mut f = fixture(TaskPhase::Ready);
+    // two commands ran: one went well and one was refused by the target.
+    f.app.runtime().attribute("ok");
+    f.app.runtime().attribute("blocked");
+    f.shell.update(|desktop, _| desktop.sync_engine());
+    f.click("ws-4");
+    assert!(f.shell.find("approvals-decisions").is_some());
+    f.click("approvals-decisions");
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("command results"), "{shown}");
+    assert!(shown.contains("ok 1, error 0, blocked 1"), "{shown}");
+    assert!(shown.contains("no decision on a tool call yet"), "{shown}");
+    // the newest decisions are listed for the selected task. a command that
+    // may hold a secret is withheld.
+    let entry = |action, command: &str, reason: &str| AuditEntry {
+        at: 10,
+        task_id: Some(f.first),
+        tool: "bash".to_owned(),
+        action,
+        reason: reason.to_owned(),
+        command: command.to_owned(),
+    };
+    f.shell.update(|desktop, _| {
+        desktop.ui.decisions = vec![
+            entry(
+                AuditAction::Block,
+                "curl -H 'authorization: bearer fixture-secret-token' http://127.0.0.1/",
+                "an intercept rule denies this command",
+            ),
+            entry(AuditAction::Allow, "cat /etc/hostname", ""),
+            entry(
+                AuditAction::Block,
+                "printf http://blocked.test/",
+                "blocked.test is denied by a scope rule",
+            ),
+        ];
+    });
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("allow"), "{shown}");
+    assert!(shown.contains("bash cat /etc/hostname"), "{shown}");
+    assert!(shown.contains("block"), "{shown}");
+    assert!(
+        shown.contains("an intercept rule denies this command"),
+        "{shown}"
+    );
+    assert!(shown.contains("bash withheld"), "{shown}");
+    assert!(!shown.contains("fixture-secret-token"), "{shown}");
+    assert!(shown.contains("printf http://blocked.test/"), "{shown}");
+    // a decision of another task is not listed under this task.
+    f.shell.update(|desktop, _| {
+        let foreign = desktop.ui.decisions[1].clone();
+        desktop.ui.decisions = vec![AuditEntry {
+            task_id: Some(acedia_core::Id::new_v4()),
+            ..foreign
+        }];
+    });
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(!shown.contains("cat /etc/hostname"), "{shown}");
+    // the requests come back with the other chip.
+    f.click("approvals-decisions");
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(!shown.contains("command results"), "{shown}");
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

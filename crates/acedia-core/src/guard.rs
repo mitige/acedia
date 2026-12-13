@@ -117,6 +117,71 @@ pub enum GateDecision {
     Deny,
 }
 
+/// how many decisions on tool calls are kept. the oldest go first.
+pub const DECISION_RING_LIMIT: usize = 2000;
+
+/// what a guard decided about one call of a tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditAction {
+    /// the call passed every check and went on.
+    Allow,
+    /// the guard stopped the call.
+    Block,
+}
+
+/// one entry of the ring of decisions. only the final decision of a call is
+/// kept: a call that was allowed by a rule and then stopped by the gate is
+/// one block, never an allow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub task_id: Option<Id>,
+    pub tool: String,
+    pub action: AuditAction,
+    /// empty for an allow.
+    pub reason: String,
+    /// the command the decision was about, when the tool has one.
+    pub command: String,
+}
+
+impl AuditAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Block => "block",
+        }
+    }
+}
+
+/// classifies the result of a command so that a planner can change its
+/// strategy instead of giving up at a filter: `blocked` when the target
+/// answered with a refusal, `error` when the command failed, and `ok`.
+pub fn failure_class(result: &str, is_error: bool) -> &'static str {
+    let lower = result.to_ascii_lowercase();
+    let blocked = [
+        "403",
+        "forbidden",
+        "waf",
+        "blocked",
+        "rate limit",
+        "rate-limit",
+        "rate_limit",
+        "429",
+        "captcha",
+        "denied",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    if blocked {
+        "blocked"
+    } else if is_error {
+        "error"
+    } else {
+        "ok"
+    }
+}
+
 pub fn evaluate_scope(rules: &[ScopeRule], target: &str, has_declaration: bool) -> GateDecision {
     if scope_host(target).is_none() {
         return GateDecision::Deny;
@@ -1201,5 +1266,28 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn a_result_is_refused_failed_or_well() {
+        use super::failure_class;
+        // a refusal of the target is told from a failure of the command.
+        for refused in [
+            "HTTP/1.1 403 Forbidden",
+            "404 page blocked by a waf",
+            "Rate limit exceeded",
+            "HTTP 429",
+            "captcha required",
+            "Access Denied",
+        ] {
+            assert_eq!(failure_class(refused, false), "blocked", "{refused}");
+            assert_eq!(failure_class(refused, true), "blocked", "{refused}");
+        }
+        // a command that ended with an error failed.
+        assert_eq!(failure_class("no such file", true), "error");
+        assert_eq!(failure_class("", true), "error");
+        // anything else went well.
+        assert_eq!(failure_class("hello", false), "ok");
+        assert_eq!(failure_class("", false), "ok");
     }
 }

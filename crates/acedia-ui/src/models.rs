@@ -136,6 +136,10 @@ impl AppState {
     pub(crate) fn refresh_models(&mut self, runtime: &AppRuntime) {
         // the judge is read with the profiles: the panel marks which of them it is.
         self.judge = runtime.judge();
+        // the decisions on tool calls and the results of commands follow the
+        // work of the engine.
+        self.decisions = runtime.decisions(50);
+        self.attributions = runtime.attributions();
         let pool = runtime.pool();
         let records = pool.records();
         self.saved_profiles = pool.profiles();

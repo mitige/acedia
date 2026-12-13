@@ -678,6 +678,16 @@ const SECRET_MARKERS: [&str; 11] = [
     "sk-",
 ];
 
+/// whether a command may be shown to an operator as it is. it is withheld
+/// when it is empty, too long to read as a whole, holds a control character,
+/// or looks like it carries a secret.
+pub fn reviewable_command(command: &str) -> bool {
+    !command.trim().is_empty()
+        && command.chars().count() <= COMMAND_REVIEW_LIMIT
+        && !command.chars().any(char::is_control)
+        && !looks_secret(command)
+}
+
 fn looks_secret(text: &str) -> bool {
     let lower = text.to_lowercase();
     SECRET_MARKERS.iter().any(|key| lower.contains(key))

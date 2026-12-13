@@ -1323,11 +1323,18 @@
       "invariants": "Planner/mainagent target-only mode uses built-in deny+target gate only; workers/chat use full rules and 2,000-entry audit ring. Deterministic rule match outranks fallback model; fallback require labels required+pass+caution supported; require label unsupported→caution.",
       "integrations": "`intercept`, `agent.session` pre/post hooks.",
       "acedia": "crates/acedia-agent/src/runtime/exec.rs",
-      "state": "in_progress",
+      "state": "implemented",
       "verification": [
-        "acedia_agent::runtime::tests::bash_runs_one_simple_command_under_intercept_rules"
+        "acedia_core::guard::tests::a_result_is_refused_failed_or_well",
+        "acedia_agent::runtime::tests::every_decision_on_a_command_is_kept_once_and_only_the_final_one",
+        "acedia_agent::runtime::tests::the_planner_runs_under_the_narrower_guard",
+        "acedia_agent::runtime::tests::results_of_commands_are_counted_by_their_class",
+        "acedia_agent::runtime::tests::a_rule_that_matches_decides_before_any_judge_is_asked",
+        "acedia_agent::runtime::tests::turbo_mode_accepts_a_command_and_a_gated_target_but_leaves_marked_requests_to_an_operator",
+        "acedia_ui::host::selection_tests::the_approvals_panel_lists_recent_decisions_and_counts_command_results"
       ],
-      "remaining": "bash passes deny, ask, allow-by-rule and turbo decisions, a code-denied program falls back to approval, and a judge answers a command that no rule decides. the 2000-entry audit ring of intercept decisions and the target-only mode for the planner and the main agent are missing"
+      "remaining": null,
+      "note": "the planner and the main agent, who answers the operator in the chat, run under the narrower guard: the built-in denials and the target gate alone. a call of theirs that passes leaves no entry in the ring of two thousand decisions, and a call that is stopped leaves one. acedia has the closed-question judge only. it has no mode of labelled requirements, so no answer to a requirement can fall back to caution"
     },
     {
       "id": "U082",

@@ -530,6 +530,14 @@ pub struct AppState {
     pub(crate) traffic: Option<TrafficView>,
     pub approval_views: Vec<ApprovalView>,
     pub approval_history: bool,
+    /// whether the approvals panel shows the recent decisions on tool calls
+    /// instead of the requests.
+    pub approval_decisions: bool,
+    /// the newest decisions on tool calls, as the runtime keeps them.
+    pub decisions: Vec<acedia_core::guard::AuditEntry>,
+    /// how many results of commands were refused by the target, failed or
+    /// went well.
+    pub attributions: std::collections::BTreeMap<&'static str, u64>,
     pub approval_error: Option<String>,
     pub selected_traffic: Option<Uuid>,
     /// the outcome of the last replay, shown in the traffic panel.
@@ -734,6 +742,9 @@ impl AppState {
             traffic: None,
             approval_views,
             approval_history: false,
+            approval_decisions: false,
+            decisions: Vec::new(),
+            attributions: std::collections::BTreeMap::new(),
             approval_error: None,
             selected_traffic: None,
             traffic_notice: None,

@@ -2602,29 +2602,36 @@ async fn turbo_mode_accepts_a_command_and_a_gated_target_but_leaves_marked_reque
         );
         assert_eq!(ws.tasks[&fixture.task_id].scope.len(), before + 1);
     }
-    // with the target gate off there is nothing to grant. turbo mode accepts
-    // no target then, and the scope is not widened.
+    // with the target gate off, a host that no rule names is no longer
+    // gated. no request is raised for it and no rule is added: the operator
+    // took the gate away. the command still needs the recording proxy, which
+    // this fixture does not have, so it stops there.
     fixture
         .workspace
         .write()
         .set_target_gate(fixture.task_id, false)
         .unwrap();
-    let refused = run(&fixture, "curl -s -o /dev/null http://10.0.0.6/").await;
-    assert!(!refused.ok, "{}", refused.output);
+    let ungated = run(&fixture, "curl -s -o /dev/null http://10.0.0.6/").await;
+    assert!(!ungated.ok, "{}", ungated.output);
     assert!(
-        refused.output.contains("needs operator approval"),
+        ungated
+            .output
+            .contains("network commands need the scoped egress proxy"),
         "{}",
-        refused.output
+        ungated.output
+    );
+    assert!(
+        !ungated.output.contains("needs operator approval"),
+        "{}",
+        ungated.output
     );
     {
         let ws = fixture.workspace.read();
-        let target = ws
-            .approvals
-            .values()
-            .find(|request| request.target.as_deref() == Some("10.0.0.6"))
-            .expect("the target was requested");
-        assert!(target.is_pending());
-        assert!(target.scope_applied_at.is_none());
+        assert!(
+            !ws.approvals
+                .values()
+                .any(|request| request.target.as_deref() == Some("10.0.0.6"))
+        );
         assert!(
             !ws.tasks[&fixture.task_id]
                 .scope
@@ -2975,4 +2982,226 @@ async fn a_rule_that_matches_decides_before_any_judge_is_asked() {
     );
     assert!(transport.requests("judge").is_empty());
     assert_eq!(fixture.workspace.read().approvals.len(), before);
+}
+
+#[tokio::test]
+async fn every_decision_on_a_command_is_kept_once_and_only_the_final_one() {
+    use acedia_core::guard::AuditAction;
+    let transport = Arc::new(MockTransport::default());
+    // a rule allows one program and another denies one.
+    let allow = InterceptRule::argv(RuleEffect::Allow, &["printf"]);
+    let deny = InterceptRule::argv(RuleEffect::Deny, &["whoami"]);
+    let fixture = judged_fixture(transport.clone(), vec![allow, deny]);
+    fixture.runtime.set_judge(None);
+    let decisions = || {
+        fixture
+            .runtime
+            .decisions(50)
+            .iter()
+            .map(|entry| (entry.action, entry.reason.clone(), entry.command.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert!(decisions().is_empty());
+    // a call that passes is one allow.
+    assert!(run(&fixture, "printf kept").await.ok);
+    assert_eq!(
+        decisions(),
+        [(AuditAction::Allow, String::new(), "printf kept".to_owned())]
+    );
+    {
+        let entry = &fixture.runtime.decisions(1)[0];
+        assert_eq!(entry.tool, "bash");
+        assert_eq!(entry.task_id, Some(fixture.task_id));
+        assert!(entry.at > 0);
+    }
+    // a call a rule denies is one block with its reason.
+    let refused = run(&fixture, "whoami").await;
+    assert!(!refused.ok);
+    assert_eq!(
+        decisions()[0],
+        (
+            AuditAction::Block,
+            "an intercept rule denies this command".to_owned(),
+            "whoami".to_owned()
+        )
+    );
+    // a call that a rule allowed and the target gate then stopped is one
+    // block. no allow of it is kept.
+    let gated = run(&fixture, "printf http://blocked.test/").await;
+    assert!(!gated.ok);
+    assert!(
+        gated
+            .output
+            .contains("blocked.test is denied by a scope rule"),
+        "{}",
+        gated.output
+    );
+    let blocked: Vec<_> = decisions()
+        .into_iter()
+        .filter(|(_, _, command)| command == "printf http://blocked.test/")
+        .collect();
+    assert_eq!(
+        blocked,
+        [(
+            AuditAction::Block,
+            "blocked.test is denied by a scope rule".to_owned(),
+            "printf http://blocked.test/".to_owned()
+        )]
+    );
+    // a compound command is refused by the guard of commands, and that is a
+    // decision.
+    let worker = fixture.worker();
+    let compound = fixture
+        .call(&worker, "bash", json!({"command": "a | b"}))
+        .await;
+    assert!(!compound.ok);
+    assert_eq!(
+        decisions()[0],
+        (
+            AuditAction::Block,
+            "pass exactly one simple command; compound commands are not executed".to_owned(),
+            "a | b".to_owned()
+        )
+    );
+    // a call with no command at all is refused before the guard. that is no
+    // decision of the guard.
+    let before = fixture.runtime.decisions(50).len();
+    assert!(!fixture.call(&worker, "bash", json!({})).await.ok);
+    assert_eq!(fixture.runtime.decisions(50).len(), before);
+    // the ring keeps the newest two thousand decisions.
+    let ctx = fixture.worker();
+    for _ in 0..(acedia_core::guard::DECISION_RING_LIMIT + 5) {
+        fixture
+            .runtime
+            .record_decision(&ctx, "bash", AuditAction::Allow, "", "printf ring");
+    }
+    let kept = fixture.runtime.decisions(3000);
+    assert_eq!(kept.len(), acedia_core::guard::DECISION_RING_LIMIT);
+    assert!(kept.iter().all(|entry| entry.command == "printf ring"));
+    // they come newest first.
+    assert!(kept[0].at >= kept[kept.len() - 1].at);
+}
+
+#[tokio::test]
+async fn the_planner_runs_under_the_narrower_guard() {
+    use acedia_core::guard::AuditAction;
+    let transport = Arc::new(MockTransport::default());
+    // a rule of the operator denies a program, and a judge is named.
+    let deny = InterceptRule::argv(RuleEffect::Deny, &["printf"]);
+    let fixture = judged_fixture(transport.clone(), vec![deny]);
+    transport.succeed(
+        "judge",
+        &judge_reply(&[("read_only", "yes")]),
+        judge_usage(),
+    );
+    let planner = || fixture.planner();
+    let decisions = || {
+        fixture
+            .runtime
+            .decisions(50)
+            .iter()
+            .map(|entry| (entry.action, entry.command.clone()))
+            .collect::<Vec<_>>()
+    };
+    // neither the rule nor the judge applies to the planner. its call that
+    // passes leaves no entry.
+    let ran = fixture
+        .call(&planner(), "bash", json!({"command": "printf planned"}))
+        .await;
+    assert!(ran.ok && !ran.held, "{}", ran.output);
+    assert!(transport.requests("judge").is_empty());
+    assert!(decisions().is_empty());
+    // the same rule still stops a worker.
+    let worker = run(&fixture, "printf worked").await;
+    assert!(!worker.ok);
+    // a program that can run arbitrary code or cause unbounded damage is
+    // stopped for the planner. no request is opened for it.
+    let stopped = fixture
+        .call(
+            &planner(),
+            "bash",
+            json!({"command": "rm -rf /tmp/acedia-planner"}),
+        )
+        .await;
+    assert!(!stopped.ok);
+    assert!(
+        stopped.output.contains("the planner may not run it"),
+        "{}",
+        stopped.output
+    );
+    assert!(
+        fixture
+            .workspace
+            .read()
+            .approvals
+            .values()
+            .all(|request| request.detail != "rm -rf /tmp/acedia-planner")
+    );
+    // a call the guard stops is kept, for the planner too, beside the call
+    // of the worker that the rule stopped.
+    assert_eq!(
+        decisions(),
+        [
+            (AuditAction::Block, "rm -rf /tmp/acedia-planner".to_owned()),
+            (AuditAction::Block, "printf worked".to_owned())
+        ]
+    );
+    // the target gate applies to the planner as it does to a worker.
+    let gated = fixture
+        .call(
+            &planner(),
+            "bash",
+            json!({"command": "printf http://10.0.0.9/"}),
+        )
+        .await;
+    assert!(!gated.ok);
+    assert!(
+        gated.output.contains("needs operator approval"),
+        "{}",
+        gated.output
+    );
+    assert!(
+        fixture
+            .workspace
+            .read()
+            .approvals
+            .values()
+            .any(|request| request.target.as_deref() == Some("10.0.0.9"))
+    );
+}
+
+#[tokio::test]
+async fn results_of_commands_are_counted_by_their_class() {
+    let transport = Arc::new(MockTransport::default());
+    let allow = InterceptRule::argv(RuleEffect::Allow, &["printf"]);
+    let list = InterceptRule::argv(RuleEffect::Allow, &["ls"]);
+    let fixture = judged_fixture(transport.clone(), vec![allow, list]);
+    fixture.runtime.set_judge(None);
+    let counts = || {
+        fixture
+            .runtime
+            .attributions()
+            .into_iter()
+            .map(|(class, count)| (class.to_owned(), count))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert!(counts().is_empty());
+    // a command that went well.
+    assert!(run(&fixture, "printf fine").await.ok);
+    assert_eq!(counts()["ok"], 1);
+    // a command that ended with an error status failed.
+    assert!(
+        run(&fixture, "ls /nonexistent-directory-for-acedia")
+            .await
+            .ok
+    );
+    assert_eq!(counts()["error"], 1);
+    // a target that refused the command is counted apart from a failure.
+    assert!(run(&fixture, "printf 403 Forbidden").await.ok);
+    assert_eq!(counts()["blocked"], 1);
+    assert_eq!(counts()["ok"], 1);
+    // a command the guard stopped did not run: there is no result to count.
+    assert!(!run(&fixture, "whoami").await.ok);
+    let counts = counts();
+    assert_eq!(counts.values().sum::<u64>(), 3);
 }

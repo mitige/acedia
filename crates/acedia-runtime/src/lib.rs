@@ -1023,6 +1023,18 @@ impl AppRuntime {
         Ok(())
     }
 
+    /// the newest decisions on the tool calls of workers, at most `limit` of
+    /// them, newest first. only the final decision of a call is kept.
+    pub fn decisions(&self, limit: usize) -> Vec<acedia_core::guard::AuditEntry> {
+        self.runtime().decisions(limit)
+    }
+
+    /// how many results of commands were refused by the target, failed or
+    /// went well, since the application started.
+    pub fn attributions(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        self.runtime().attributions()
+    }
+
     /// the profile that answers as the judge, when the operator named one.
     pub fn judge(&self) -> Option<String> {
         self.runtime().judge()

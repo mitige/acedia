@@ -128,6 +128,14 @@ pub enum AgentRole {
 }
 
 impl AgentRole {
+    /// the planner and the main agent run under the narrower guard. their
+    /// calls pass through the built-in denials and the target gate alone: no
+    /// rule of the operator and no judge is applied to them, and a call that
+    /// passes leaves no entry in the ring of decisions.
+    pub fn target_only(self) -> bool {
+        matches!(self, Self::Planner | Self::MainAgent)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Goals => "goals",

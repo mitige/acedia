@@ -1939,6 +1939,59 @@ fn integrations(state: &AppState, theme: Theme) -> rune::El {
     content.child(hairline(theme)).child(body_text("optional sidecars are never required for the desktop to start. disabled connectors return a clear capability error.", theme))
 }
 
+/// the recent decisions on tool calls, and how the results of commands were
+/// classified. only the final decision of a call is kept, so a call a rule
+/// allowed and the gate then stopped is one block.
+fn decisions(state: &AppState, mut content: rune::El, theme: Theme) -> rune::El {
+    let selected = selected_task_id(state);
+    let results = ["ok", "error", "blocked"]
+        .iter()
+        .map(|class| {
+            format!(
+                "{} {}",
+                class,
+                state.attributions.get(class).copied().unwrap_or(0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    content = content.child(key_value("command results", &results, theme));
+    let shown: Vec<_> = state
+        .decisions
+        .iter()
+        .filter(|entry| selected.is_none_or(|task| entry.task_id == Some(task)))
+        .take(8)
+        .collect();
+    if shown.is_empty() {
+        return content.child(no_data(
+            "no decision on a tool call yet. a call of a worker that passes or is stopped is kept here.",
+            theme,
+        ));
+    }
+    for entry in shown {
+        // a command that may hold a secret is withheld, as in the requests.
+        let command = if acedia_core::model::reviewable_command(&entry.command) {
+            entry.command.clone()
+        } else {
+            "withheld".to_owned()
+        };
+        let mut item = col()
+            .w_full()
+            .gap(4.0)
+            .child(hairline(theme))
+            .child(key_value(
+                &lc(entry.action.label()),
+                &format!("{} {}", entry.tool, lc(&command)),
+                theme,
+            ));
+        if !entry.reason.is_empty() {
+            item = item.child(body_text(&lc(&entry.reason), theme));
+        }
+        content = content.child(item);
+    }
+    content
+}
+
 fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
     use acedia_core::ApprovalDecision;
     let history = state.approval_history;
@@ -1955,12 +2008,24 @@ fn approvals<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                 |s| s.approval_history = true,
             ))
             .child(action::<S>(
+                chip(
+                    "approvals-decisions",
+                    "decisions",
+                    state.approval_decisions,
+                    theme,
+                ),
+                |s| s.approval_decisions = !s.approval_decisions,
+            ))
+            .child(action::<S>(
                 chip("approvals-refresh", "refresh", false, theme),
                 |s| s.pending_ops.push(UiOp::RefreshApprovals),
             )),
     );
     if let Some(error) = &state.approval_error {
         content = content.child(body_text(error, theme));
+    }
+    if state.approval_decisions {
+        return decisions(state, content, theme);
     }
     let Some(task) = selected_task_id(state).and_then(|id| state.project.tasks.get(&id)) else {
         return content.child(no_data("select a task to review requests.", theme));
