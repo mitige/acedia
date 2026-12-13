@@ -854,6 +854,91 @@ fn a_pending_command_can_be_allowed_for_good_or_be_refused_in_the_panel() {
 }
 
 #[test]
+fn a_profile_keeps_its_priority_and_window_and_a_cooling_one_can_be_recovered() {
+    use acedia_llm::ProfileHealth;
+    let mut f = fixture(TaskPhase::Ready);
+    f.shell.update(|desktop, _| {
+        desktop.ui.toggle_panels_locked();
+        desktop.ui.panel_mut(PanelKind::Models).h = 700.0;
+    });
+    f.enter_profile();
+    f.type_field("profile-key", "env:FIXTURE_AI_KEY");
+    f.type_field("profile-priority", "5");
+    f.type_field("profile-window", "200000");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let saved = |f: &Fixture| {
+        f.app
+            .pool()
+            .profiles()
+            .into_iter()
+            .find(|profile| profile.id == "local")
+            .expect("the saved profile")
+    };
+    assert_eq!(
+        (saved(&f).priority, saved(&f).context_window),
+        (5, Some(200_000))
+    );
+    let shown = f.rendered();
+    assert!(
+        shown.iter().any(|line| line.contains("5 / 200000 tokens")),
+        "{shown:?}"
+    );
+    // an edit shows the stored values, and saving keeps them.
+    f.click("ws-2");
+    f.click("profile-edit-local");
+    assert_eq!(f.shell.state.ui.profile_form.value(4), "5");
+    assert_eq!(f.shell.state.ui.profile_form.value(5), "200000");
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(
+        (saved(&f).priority, saved(&f).context_window),
+        (5, Some(200_000))
+    );
+    // a value that is not a number is refused with its reason.
+    f.click("ws-2");
+    f.click("profile-edit-local");
+    f.shell
+        .update(|desktop, _| desktop.ui.profile_form.clear(4));
+    f.type_field("profile-priority", "first");
+    f.click("profile-save");
+    // refused in the form itself: nothing reaches the runtime.
+    assert!(!f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert!(f.shell.state.ui.profile_form.open);
+    assert_eq!(
+        f.shell.state.ui.profile_form.notice,
+        Some("priority must be a whole number")
+    );
+    f.shell
+        .update(|desktop, _| desktop.ui.profile_form.clear(4));
+    f.click("profile-save");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(saved(&f).priority, 0);
+    // a profile in a cooling-off window says how long, and can be recovered.
+    f.app.pool().restore_health(
+        "local",
+        ProfileHealth {
+            trips: 2,
+            open_until_ms: Some(acedia_llm::now_unix_ms() + 120_000),
+            ..ProfileHealth::default()
+        },
+    );
+    f.shell
+        .update(|desktop, _| desktop.ui.refresh_models(&f.app));
+    f.click("ws-2");
+    let shown = f.rendered();
+    assert!(
+        shown.iter().any(|line| line.contains("cooldown, 2m left")),
+        "{shown:?}"
+    );
+    f.click("profile-recover-local");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    assert_eq!(f.app.pool().health("local"), ProfileHealth::default());
+    let shown = f.rendered();
+    assert!(!shown.iter().any(|line| line.contains("cooldown")));
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

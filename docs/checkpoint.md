@@ -1,8 +1,24 @@
-# checkpoint: allowing a command once or for good
+# checkpoint: the chain of models, its priorities and its breakers
 
-the working tree is based on `c70420f`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `c04324b`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the chain of models, its priorities and its breakers
+
+the [model pool](<../crates/acedia-llm/src/pool.rs>) now follows the reference application when a task tries its chain. the pool stays a library of its own: the rules live in `acedia-llm` and the application only stores what the pool hands it.
+
+- **the order of a chain.** the profile bound to a direction comes first and outranks every priority. the rest follow by priority, highest first, and profiles of the same priority take turns going first. a priority and a context window in tokens are part of a profile. the profile form has both, and so does `acedia llm add`.
+- **what is left out.** a profile whose breaker is open is not tried. neither is one whose context window cannot hold the request, which is sized from its text, its tools and its answer budget. when every profile is left out, the first of the chain is tried anyway rather than stalling the task.
+- **when the next profile is tried.** a rate limit, a server error, a failed connection, a revoked key, exhausted credit and a missing model move the request on. a request that is malformed is returned as it is, because it would fail the same way everywhere. a content refusal moves on, since another model may accept the request, and does not count against the profile that refused.
+- **the breaker.** three transient failures in a row open it, and a deterministic failure opens it at once. the first trip cools for a minute, the second for five minutes and every later one for half an hour. a success closes it. after a window ends, one failed probe does not open it again: that takes three failures, as before. the state is stored with the application home, so a cooling-off window survives a restart.
+- **what an operator can change.** **recover now** closes the breaker of one profile, and `acedia llm recover` does the same. `acedia settings breakers` sets how many transient failures open a breaker and whether one fixed window replaces the ladder. the setting is stored with an audit row and applies after a restart.
+
+**what was observed.** [twelve tests](<../crates/acedia-llm/src/pool.rs>) cover each rule of the pool against a local mock. [a runtime test](<../crates/acedia-runtime/src/tests/desk.rs>) opened a breaker and a policy, reopened the home and read both back, then recovered the profile and saw the closed state kept. [a desktop test](<../crates/acedia-ui/src/host/selection_tests.rs>) saved a priority and a window, saw them kept through an edit, saw a value that is not a number refused in the form, and recovered a cooling profile from its button. [a command line test](<../crates/acedia-cli/tests/desk.rs>) set and reloaded the policy and refused an impossible one.
+
+two things in that work are worth keeping. the first port of the tests expected one failed probe to open a breaker again and expected the head of a chain to lose its place to a priority. both were wrong, and the reference agrees with the code. one rule of the reference has no case here: acedia has no streaming completion, so nothing yet has to guard a request that has already delivered output. the [inventory row](<feature-inventory.md>) records that a streaming call must keep it.
+
+the inventory now counts 5 implemented rows, 100 in progress and 37 planned. [u099](<feature-inventory.md>) is the fifth.
 
 ## allowing a command once or for good
 
@@ -227,7 +243,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 416 tests passed with no failures or ignores: 77 core, 62 network, 7 local laboratory, 13 integrations, 11 standalone llm, 74 agent, 68 runtime, 76 ui, 9 cli integration and 19 verifier tests. all 410 from the previous checkpoint still passed, with six additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 428 tests passed with no failures or ignores: 77 core, 62 network, 7 local laboratory, 13 integrations, 20 standalone llm, 74 agent, 69 runtime, 77 ui, 10 cli integration and 19 verifier tests. all 416 from the previous checkpoint still passed, with twelve additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -267,7 +283,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 4 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083) and the local test laboratory (u123). 101 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 488 references in its rows, up from 481, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 512 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 5 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099) and the local test laboratory (u123). 100 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 503 references in its rows, up from 488, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 527 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -292,7 +308,11 @@ of the 142 rows, 4 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `69b0f8c3b3e297d4892ecb1f13ce1b04e50d032150395a695744ebd4f0c8b47a`. the llm and verifier hashes did not change. the installer repeated the same 416 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the models scene changed because a profile shows its priority and its context window. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `fb20b7aae6681bd0f321024af4d078942b5f4bafa44b263938753040f85e7709`. the llm binary changed with the pool. the installer repeated the same 428 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: allowing a command once or for good
+
+the earlier verification compared the same twelve rune scenes. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `69b0f8c3b3e297d4892ecb1f13ce1b04e50d032150395a695744ebd4f0c8b47a`. the installer repeated 416 tests before copying binaries.
 
 ## previous installation: the risk of a pending request
 

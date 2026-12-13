@@ -41,6 +41,12 @@ enum Command {
         base_url: String,
         #[arg(long)]
         api_key_ref: Option<String>,
+        /// profiles with a higher priority are tried first after the head of a chain
+        #[arg(long, default_value_t = 0)]
+        priority: i32,
+        /// the context window of the model in tokens. a request that cannot fit is not sent to it
+        #[arg(long)]
+        context_window: Option<u64>,
     },
     #[command(about = "send a direct completion through llm")]
     Complete {
@@ -141,6 +147,8 @@ async fn main() -> Result<()> {
             model,
             base_url,
             api_key_ref,
+            priority,
+            context_window,
         } => {
             if id.is_empty() || model.is_empty() {
                 bail!("profile id and model are required");
@@ -159,6 +167,8 @@ async fn main() -> Result<()> {
                 headers: Default::default(),
                 pricing: Default::default(),
                 timeout_ms: 120_000,
+                priority,
+                context_window,
             };
             if let Some(index) = configuration
                 .profiles

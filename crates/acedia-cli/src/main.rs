@@ -171,6 +171,8 @@ enum LlmCommand {
     List,
     #[command(about = "remove a saved profile that no task names")]
     Remove { id: String },
+    #[command(about = "close the breaker of one profile, so it is tried again")]
+    Recover { id: String },
     #[command(about = "add or replace a provider profile")]
     Add {
         #[arg(long)]
@@ -183,6 +185,12 @@ enum LlmCommand {
         base_url: String,
         #[arg(long)]
         api_key_ref: Option<String>,
+        /// profiles with a higher priority are tried first after the head of a chain
+        #[arg(long, default_value_t = 0)]
+        priority: i32,
+        /// the context window of the model in tokens. a request that cannot fit is not sent to it
+        #[arg(long)]
+        context_window: Option<u64>,
     },
     #[command(about = "choose the default standalone provider")]
     Default { id: String },
@@ -211,6 +219,15 @@ enum SettingsCommand {
         templates: Option<PathBuf>,
         #[arg(long, conflicts_with_all = ["program", "templates"])]
         clear: bool,
+    },
+    #[command(about = "show or set the policy of the profile breakers")]
+    Breakers {
+        /// transient failures in a row that open a breaker. 0 is the default of three, -1 never
+        #[arg(long)]
+        soft_trip: Option<i32>,
+        /// a fixed cooling-off window in seconds instead of the ladder of 1, 5 and 30 minutes
+        #[arg(long)]
+        cooldown_secs: Option<u64>,
     },
 }
 
@@ -398,11 +415,15 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
                     .map(|_| "reference")
                     .unwrap_or("keyless");
                 println!(
-                    "{}\t{}\t{}\t{}\t{credential}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{credential}",
                     profile.id,
                     profile.provider.label(),
                     profile.model,
-                    profile.base_url
+                    profile.base_url,
+                    profile.priority,
+                    profile
+                        .context_window
+                        .map_or("unknown".to_owned(), |w| w.to_string())
                 );
             }
             if let Some(default) = database.get_json("settings", "default_profile")? {
@@ -415,6 +436,8 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
             model,
             base_url,
             api_key_ref,
+            priority,
+            context_window,
         } => {
             if id.trim().is_empty() || model.trim().is_empty() {
                 bail!("profile id and model must not be empty");
@@ -433,9 +456,17 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
                 headers: Default::default(),
                 pricing: Default::default(),
                 timeout_ms: 120_000,
+                priority,
+                context_window,
             };
             save_profile(&database, &profile)?;
             println!("saved llm profile {}", profile.id);
+        }
+        LlmCommand::Recover { id } => {
+            // the breaker lives in the runtime, so the application opens.
+            let runtime = open_runtime(&cli)?;
+            runtime.recover_profile(&id)?;
+            println!("profile {id} is tried again on the next request");
         }
         LlmCommand::Remove { id } => {
             drop(database);
@@ -808,6 +839,43 @@ fn run_settings(runtime: AppRuntime, command: SettingsCommand) -> Result<()> {
                 ),
                 None => println!("nuclei\tnot configured"),
             }
+            let policy = runtime.breaker_policy();
+            println!(
+                "breakers\tsoft trip {}\tcooldown {}",
+                match policy.soft_trip {
+                    0 => "3 (default)".to_owned(),
+                    other => other.to_string(),
+                },
+                policy
+                    .cooldown_secs
+                    .map_or("1m, 5m, 30m".to_owned(), |secs| { format!("{secs}s") })
+            );
+        }
+        SettingsCommand::Breakers {
+            soft_trip,
+            cooldown_secs,
+        } => {
+            // an omitted option keeps its stored value.
+            let current = runtime.breaker_policy();
+            let setting = acedia_runtime::BreakerSetting {
+                soft_trip: soft_trip.unwrap_or(current.soft_trip),
+                cooldown_secs: if cooldown_secs.is_some() {
+                    cooldown_secs
+                } else {
+                    current.cooldown_secs
+                },
+            };
+            runtime.set_breaker_policy(setting)?;
+            println!(
+                "breakers\tsoft trip {}\tcooldown {}",
+                match setting.soft_trip {
+                    0 => "3 (default)".to_owned(),
+                    other => other.to_string(),
+                },
+                setting
+                    .cooldown_secs
+                    .map_or("1m, 5m, 30m".to_owned(), |secs| { format!("{secs}s") })
+            );
         }
         SettingsCommand::Execution { local_development } => {
             let choice = if local_development {

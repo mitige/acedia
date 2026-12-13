@@ -558,6 +558,27 @@ impl DesktopShell {
         }
     }
 
+    /// closes the breaker of one profile at once.
+    fn recover_profile(&mut self, profile_id: String) {
+        let Some(runtime) = &self.runtime else {
+            self.note("runtime_unavailable", "recover profile");
+            return;
+        };
+        let result = runtime.recover_profile(&profile_id);
+        self.ui.refresh_models(runtime);
+        match result {
+            Ok(()) => {
+                self.ui.profile_form.notice =
+                    Some("the profile is tried again on the next request.");
+                self.note("profile_recovered", &profile_id);
+            }
+            Err(error) => {
+                self.ui.profile_form.notice = Some("the profile could not be recovered.");
+                self.note("runtime_error", &format!("recover profile: {error}"));
+            }
+        }
+    }
+
     fn save_project(&mut self) {
         let Some(runtime) = &self.runtime else {
             self.note("runtime_unavailable", "save project");
@@ -677,6 +698,7 @@ impl DesktopShell {
                 UiOp::RefreshApprovals => self.refresh_approvals(),
                 UiOp::Decide { review, allow } => self.decide(review, allow),
                 UiOp::AlwaysAllow(review) => self.always_allow(review),
+                UiOp::RecoverProfile(id) => self.recover_profile(id),
                 UiOp::RefreshTraffic(target) => {
                     if self.traffic_task() == Some(target.id)
                         && self.ui.project.task_target(target.id) == Some(target)

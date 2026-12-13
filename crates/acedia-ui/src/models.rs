@@ -9,11 +9,21 @@ use rune::{El, TextEdit, col, row, text, text_input};
 
 const UNAVAILABLE: &str = "local storage unavailable; reopen the desktop to manage profiles";
 
+/// a cooling-off window in seconds and minutes, for one line of text.
+fn remaining(milliseconds: i64) -> String {
+    let seconds = (milliseconds + 999) / 1000;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        _ => format!("{}m", (seconds + 59) / 60),
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ProfileForm {
     pub open: bool,
     provider: Option<ProviderKind>,
-    fields: [TextEdit; 4],
+    /// id, model, base url, key reference, priority, context window.
+    fields: [TextEdit; 6],
     pending: Option<Profile>,
     /// the saved profile an open form is replacing, when it is an edit.
     editing: Option<Profile>,
@@ -55,6 +65,15 @@ impl ProfileForm {
             Some(acedia_llm::SecretRef::Vault(name)) => format!("vault:{name}"),
             None => String::new(),
         };
+        self.fields[4].text = if profile.priority != 0 {
+            profile.priority.to_string()
+        } else {
+            String::new()
+        };
+        self.fields[5].text = profile
+            .context_window
+            .map(|window| window.to_string())
+            .unwrap_or_default();
     }
 
     pub fn is_editing(&self) -> bool {
@@ -78,14 +97,38 @@ impl ProfileForm {
     }
 
     fn profile(&self) -> Result<Profile, &'static str> {
-        let [id, model, base, credential] = &self.fields;
-        desktop_profile(
+        let [id, model, base, credential, priority, window] = &self.fields;
+        let mut profile = desktop_profile(
             &id.text,
             self.provider(),
             &model.text,
             &base.text,
             &credential.text,
-        )
+        )?;
+        // an empty field selects the default. anything else must be a number.
+        profile.priority = if priority.text.trim().is_empty() {
+            0
+        } else {
+            priority
+                .text
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| "priority must be a whole number")?
+        };
+        profile.context_window = if window.text.trim().is_empty() {
+            None
+        } else {
+            Some(
+                window
+                    .text
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|tokens| *tokens > 0)
+                    .ok_or("context window must be a whole number of tokens")?,
+            )
+        };
+        Ok(profile)
     }
 }
 
@@ -100,10 +143,13 @@ impl AppState {
             .into_iter()
             .map(|profile| {
                 let mut view = ModelView {
+                    priority: profile.priority,
+                    context_window: profile.context_window,
                     id: profile.id,
                     provider: profile.provider.label().into(),
                     model: profile.model,
                     health: "not tested".into(),
+                    cooldown_ms: 0,
                     calls: 0,
                     input_tokens: 0,
                     output_tokens: 0,
@@ -114,11 +160,16 @@ impl AppState {
                     view.output_tokens =
                         view.output_tokens.saturating_add(call.usage.output_tokens);
                 }
-                if view.calls > 0 {
-                    view.health = pool
-                        .health(&view.id)
-                        .label(std::time::Instant::now())
-                        .into();
+                // the breaker state counts even before a call in this session:
+                // it may have been restored from an earlier one.
+                let health = pool.health(&view.id);
+                if view.calls > 0 || health.trips > 0 || health.failures > 0 {
+                    view.cooldown_ms = health.remaining_ms(acedia_llm::now_unix_ms());
+                    view.health = if view.cooldown_ms > 0 {
+                        format!("cooldown, {} left", remaining(view.cooldown_ms))
+                    } else {
+                        health.label(acedia_llm::now_unix_ms()).to_owned()
+                    };
                 }
                 view
             })
@@ -274,6 +325,16 @@ pub(crate) fn controls<S: UiHostState>(state: &AppState, theme: Theme) -> El {
             ("profile-model", "model", "exact model id"),
             ("profile-base", "base url", base_hint),
             ("profile-key", "key reference (optional)", "env:name"),
+            (
+                "profile-priority",
+                "priority (optional)",
+                "higher is tried first after the head",
+            ),
+            (
+                "profile-window",
+                "context window in tokens (optional)",
+                "a request that cannot fit is not sent",
+            ),
         ]
         .into_iter()
         .enumerate()

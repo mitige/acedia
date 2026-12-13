@@ -1441,6 +1441,17 @@ fn models<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                     theme,
                 ))
                 .child(key_value(
+                    "priority / context window",
+                    &format!(
+                        "{} / {}",
+                        model.priority,
+                        model
+                            .context_window
+                            .map_or("unknown".to_owned(), |window| format!("{window} tokens"))
+                    ),
+                    theme,
+                ))
+                .child(key_value(
                     "input / output",
                     &format!("{} / {}", model.input_tokens, model.output_tokens),
                     theme,
@@ -1485,7 +1496,30 @@ fn models<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                                 let id = model.id.clone();
                                 move |state| state.pending_ops.push(UiOp::RemoveProfile(id.clone()))
                             },
-                        )),
+                        ))
+                        // a cooling profile can be tried again at once.
+                        .child(if model.cooldown_ms > 0 {
+                            action::<S>(
+                                chip(
+                                    &format!("profile-recover-{}", model.id),
+                                    "recover now",
+                                    false,
+                                    theme,
+                                ),
+                                {
+                                    let id = model.id.clone();
+                                    move |state| {
+                                        state.pending_ops.push(UiOp::RecoverProfile(id.clone()))
+                                    }
+                                },
+                            )
+                        } else {
+                            disabled_chip(
+                                &format!("profile-recover-{}", model.id),
+                                "recover now",
+                                theme,
+                            )
+                        }),
                 ),
         );
     }

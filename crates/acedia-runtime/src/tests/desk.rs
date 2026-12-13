@@ -1236,3 +1236,98 @@ async fn always_allow_derives_a_rule_from_a_pending_command_and_refuses_an_unsaf
         2
     );
 }
+
+#[tokio::test]
+async fn breaker_state_and_policy_survive_reopening_the_home() {
+    use acedia_llm::{Assignment, CompletionRequest, LlmError, Message};
+    let home = home();
+    let task = {
+        let app = seeded(&home);
+        let task = only_task(&app);
+        home.transport.fail(
+            "mock",
+            LlmError::Http {
+                status: 429,
+                message: "limited".into(),
+            },
+        );
+        let assignment = Assignment {
+            chain_id: task.to_string(),
+            task_id: Some(task),
+            intent_id: None,
+            session_id: None,
+            role: "planner".into(),
+            rotate: false,
+        };
+        let request = CompletionRequest::text(vec![Message::user("local fixture")]);
+        // three rate limits in a row open the breaker.
+        for _ in 0..3 {
+            assert!(app.pool().complete(&assignment, &request).await.is_err());
+        }
+        let state = app.pool().health("mock");
+        assert_eq!(state.trips, 1);
+        assert!(state.open_until_ms.is_some());
+        app.set_breaker_policy(BreakerSetting {
+            soft_trip: 1,
+            cooldown_secs: Some(10),
+        })
+        .unwrap();
+        task
+    };
+    let reopen = || AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    // the cooling-off window and the policy are read back when the home opens.
+    let app = reopen();
+    let state = app.pool().health("mock");
+    assert_eq!(state.trips, 1);
+    assert!(state.open_until_ms.is_some());
+    assert_eq!(
+        app.breaker_policy(),
+        BreakerSetting {
+            soft_trip: 1,
+            cooldown_secs: Some(10)
+        }
+    );
+    // the stored policy applies to the restored pool.
+    home.transport.succeed("mock", "back", usage(3, 1));
+    // "recover now" closes the breaker, and the closed state is kept.
+    assert_eq!(
+        app.recover_profile("missing").unwrap_err().to_string(),
+        "unknown profile"
+    );
+    app.recover_profile("mock").unwrap();
+    assert_eq!(
+        app.pool().health("mock"),
+        acedia_llm::ProfileHealth::default()
+    );
+    drop(app);
+    let app = reopen();
+    assert_eq!(
+        app.pool().health("mock"),
+        acedia_llm::ProfileHealth::default()
+    );
+    // an impossible policy is refused and nothing is stored.
+    for setting in [
+        BreakerSetting {
+            soft_trip: -5,
+            cooldown_secs: None,
+        },
+        BreakerSetting {
+            soft_trip: 1,
+            cooldown_secs: Some(0),
+        },
+    ] {
+        assert!(app.set_breaker_policy(setting).is_err());
+    }
+    assert_eq!(app.breaker_policy().soft_trip, 1);
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    for event in ["breaker_policy_set", "profile_recovered"] {
+        assert!(events.contains(&event.to_owned()), "{events:?}");
+    }
+    let _ = task;
+}

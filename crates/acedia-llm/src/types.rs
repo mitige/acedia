@@ -20,6 +20,14 @@ pub struct Profile {
     pub pricing: Pricing,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    /// the operator's ordering hint. after the head of a chain, profiles with
+    /// a higher priority are tried first. the head outranks every priority.
+    #[serde(default)]
+    pub priority: i32,
+    /// the context window of the model in tokens. a request that cannot fit
+    /// is not sent to this profile. absent means the window is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 fn default_timeout() -> u64 {
@@ -38,6 +46,8 @@ impl Profile {
             headers: BTreeMap::new(),
             pricing: Pricing::default(),
             timeout_ms: default_timeout(),
+            priority: 0,
+            context_window: None,
         }
     }
 
@@ -52,6 +62,8 @@ impl Profile {
             headers: BTreeMap::new(),
             pricing: Pricing::default(),
             timeout_ms: default_timeout(),
+            priority: 0,
+            context_window: None,
         }
     }
 
@@ -326,7 +338,65 @@ pub enum LlmError {
     PoolExhausted,
 }
 
+/// the codes a provider returns when it declines a prompt on content or
+/// safety grounds. a different model may accept the same prompt, so such a
+/// refusal moves the request to the next profile. a request-shape error that
+/// merely contains a word like `safety` fails everywhere and does not.
+const CONTENT_POLICY_CODES: [&str; 4] = [
+    "cyber_policy",
+    "content_policy_violation",
+    "invalid_prompt",
+    "content_filter",
+];
+
+/// whether an error text is a provider's content or safety refusal.
+pub fn is_content_policy_refusal(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    CONTENT_POLICY_CODES.iter().any(|code| lower.contains(code))
+}
+
 impl LlmError {
+    /// the http status a provider returned, when the failure is one.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Http { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// whether a content or safety refusal was returned.
+    pub fn is_content_policy_refusal(&self) -> bool {
+        match self {
+            Self::Http {
+                status: 400,
+                message,
+            } => is_content_policy_refusal(message),
+            _ => false,
+        }
+    }
+
+    /// whether the failure is deterministic: the profile keeps failing until
+    /// an operator repairs it. such a failure opens the breaker at once.
+    pub fn is_hard_failure(&self) -> bool {
+        matches!(self.status(), Some(401..=404))
+    }
+
+    /// whether a failure justifies trying the next profile of a chain. a
+    /// transport failure, a missing or revoked key, exhausted credit, a rate
+    /// limit or a server error do. a request that is malformed fails the same
+    /// way everywhere and is returned as it is, except for a content refusal.
+    pub fn should_failover(&self) -> bool {
+        match self {
+            Self::Transport(_) => true,
+            Self::Http { status, .. } => match status {
+                400 => self.is_content_policy_refusal(),
+                401 | 402 | 403 | 404 | 408 | 429 => true,
+                other => *other >= 500,
+            },
+            _ => false,
+        }
+    }
+
     pub fn retryable(&self) -> bool {
         match self {
             Self::Transport(_) => true,

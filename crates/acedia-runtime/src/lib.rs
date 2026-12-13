@@ -119,6 +119,45 @@ impl From<acedia_agent::EngineError> for RuntimeError {
     }
 }
 
+/// the stored policy of the profile breakers. `soft_trip` is the number of
+/// transient failures in a row that open a breaker: zero selects the default
+/// of three, and -1 means only deterministic failures open it.
+/// `cooldown_secs` replaces the cooling-off ladder with one fixed window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BreakerSetting {
+    pub soft_trip: i32,
+    pub cooldown_secs: Option<u64>,
+}
+
+impl BreakerSetting {
+    pub fn valid(self) -> bool {
+        (-1..=100).contains(&self.soft_trip)
+            && self
+                .cooldown_secs
+                .is_none_or(|secs| (1..=86_400).contains(&secs))
+    }
+
+    fn document(self) -> serde_json::Value {
+        serde_json::json!({
+            "soft_trip": self.soft_trip,
+            "cooldown_secs": self.cooldown_secs,
+        })
+    }
+
+    fn from_document(document: serde_json::Value) -> Option<Self> {
+        let soft_trip = i32::try_from(document.get("soft_trip")?.as_i64()?).ok()?;
+        let cooldown_secs = match document.get("cooldown_secs") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Number(secs)) => Some(secs.as_u64()?),
+            Some(_) => return None,
+        };
+        Some(Self {
+            soft_trip,
+            cooldown_secs,
+        })
+    }
+}
+
 /// the live application. opening it performs no network request: profiles are
 /// only loaded, and a missing provider leaves the engine idle.
 #[derive(Clone)]
@@ -198,7 +237,37 @@ impl AppRuntime {
         let evidence = EvidenceStore::with_secrets(home.join("evidence"), secrets.clone())?;
         let http = ScopedHttpClient::new(NoiseGovernor::new(NoiseProfile::Off))
             .map_err(|error| RuntimeError::Message(error.to_string()))?;
-        let pool = Pool::new(transport);
+        // the breaker state of each profile is kept in the application
+        // database, so a cooling-off window survives a restart. a profile
+        // whose state was dropped is stored as null.
+        let persist: acedia_llm::HealthSink = {
+            let database = database.clone();
+            Arc::new(move |id: &str, state: &acedia_llm::ProfileHealth| {
+                let document = serde_json::to_value(state).unwrap_or(serde_json::Value::Null);
+                let _ = database.put_json("llm_health", id, &document);
+            })
+        };
+        let forget: acedia_llm::HealthForget = {
+            let database = database.clone();
+            Arc::new(move |id: &str| {
+                let _ = database.put_json("llm_health", id, &serde_json::Value::Null);
+            })
+        };
+        let pool = Pool::new(transport).with_health_persistence(persist, forget);
+        for (id, document) in database.list_json("llm_health")? {
+            if let Ok(state) = serde_json::from_value::<acedia_llm::ProfileHealth>(document) {
+                pool.restore_health(&id, state);
+            }
+        }
+        if let Some(document) = database.get_json("settings", "breaker_policy")?
+            && let Some(setting) = BreakerSetting::from_document(document)
+            && setting.valid()
+        {
+            pool.set_breaker_policy(
+                setting.soft_trip,
+                setting.cooldown_secs.map(std::time::Duration::from_secs),
+            );
+        }
         for (_, document) in database.list_json("llm_profiles")? {
             if let Ok(profile) = serde_json::from_value::<Profile>(document) {
                 pool.upsert(profile);
@@ -749,6 +818,59 @@ impl AppRuntime {
             "operator",
             "execution_backend_selected",
             &serde_json::json!({"backend": choice.label()}),
+        )?;
+        Ok(())
+    }
+
+    /// the stored policy of the profile breakers.
+    pub fn breaker_policy(&self) -> BreakerSetting {
+        let policy = self.pool.breaker_policy();
+        BreakerSetting {
+            soft_trip: policy.soft_trip,
+            cooldown_secs: policy.cooldown.map(|window| window.as_secs()),
+        }
+    }
+
+    /// stores the policy of the profile breakers. it applies to every profile
+    /// at once.
+    pub fn set_breaker_policy(&self, setting: BreakerSetting) -> Result<(), RuntimeError> {
+        if !setting.valid() {
+            return Err(RuntimeError::Message(
+                "the soft trip must be between -1 and 100, and a fixed cooling-off window between 1 and 86400 seconds"
+                    .into(),
+            ));
+        }
+        let document = setting.document();
+        self.database
+            .put_json("settings", "breaker_policy", &document)?;
+        self.pool.set_breaker_policy(
+            setting.soft_trip,
+            setting.cooldown_secs.map(std::time::Duration::from_secs),
+        );
+        self.database.audit(
+            "operator",
+            "breaker_policy_set",
+            &serde_json::json!({"soft_trip": setting.soft_trip, "cooldown_secs": setting.cooldown_secs}),
+        )?;
+        Ok(())
+    }
+
+    /// closes the breaker of one profile at once, so it is tried again on the
+    /// next request.
+    pub fn recover_profile(&self, profile_id: &str) -> Result<(), RuntimeError> {
+        if self
+            .pool
+            .profiles()
+            .iter()
+            .all(|profile| profile.id != profile_id)
+        {
+            return Err(RuntimeError::Message("unknown profile".into()));
+        }
+        self.pool.reset_health(profile_id);
+        self.database.audit(
+            "operator",
+            "profile_recovered",
+            &serde_json::json!({"profile": profile_id}),
         )?;
         Ok(())
     }

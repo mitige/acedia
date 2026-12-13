@@ -34,6 +34,23 @@ the engine reports a missing model instead of guessing one when a task has no pr
 
 **check settings offline** compares the saved profiles with this session and applies the desktop form's validation rules. it never checks a credential or calls a provider. if another process changed the profiles, reopen the desktop. cancel or escape discards the form.
 
+### how a chain is tried
+
+a task tries its chain in a fixed order. the profile bound to a direction comes first and outranks every priority. the rest follow by priority, highest first, and profiles with the same priority take turns going first. a **priority** and a **context window in tokens** can be given in the profile form, or with `acedia llm add --priority 5 --context-window 200000`.
+
+before a request is sent, two profiles are left out:
+
+- **a profile whose breaker is open.** a profile that failed keeps a breaker. three transient failures in a row open it: a rate limit, a server error or a connection that failed. a deterministic failure opens it at once: a revoked key, exhausted credit, a missing model. the first trip cools for a minute, the second for five minutes and every later one for half an hour. the state is stored with the application home, so it survives a restart. a success closes it.
+- **a profile whose context window cannot hold the request.** the request is sized from its text, its tools and its answer budget. a profile with no recorded window is never left out for this reason.
+
+when every profile is left out, the first of the chain is tried anyway: one more failed request is better than a stalled task. if the result is empty, the breaker is not opened.
+
+a request that is malformed is returned as it is, because it would fail the same way everywhere. a content refusal is passed to the next profile, since another model may accept the request, and it does not count against the profile that refused.
+
+**recover now** in the models panel closes the breaker of a cooling profile. `acedia llm recover <profile-id>` does the same. the policy of all breakers can be changed with `acedia settings breakers --soft-trip <n> --cooldown-secs <s>`, and read with `acedia settings show`. a soft trip of `0` selects the default of three, and `-1` leaves only deterministic failures to open a breaker.
+
+acedia has no streaming completion. when one is added, a request that has already delivered output must not be sent to another profile.
+
 ## creating a task with its targets
 
 **new task** opens the [task form](<../results/ui_snapshots/taskform.png>) in the tasks panel. enter a title, the company or owner of the targets, and one authorized host per line. a rule is a host: `example.com`, `*.example.com`, an ip address or `cidr:network/prefix`. urls, ports, credentials and paths are refused because a scope rule is compared with a bare host. a rule that matches every host is refused in the form.

@@ -1532,13 +1532,29 @@
       "invariants": "Active/profile-bound head outranks priorities, equal ranks rotate; insufficient context members skipped. Failover only before any stream event; after output never replay elsewhere. Hard errors trip once; transient default3; cooldown 1m/5m/30m or overrides; UI Recover now resets persisted state.",
       "integrations": "`llm_profiles`, `task_llm_profiles`, agents and health UI.",
       "acedia": "crates/acedia-llm/src/pool.rs",
-      "state": "in_progress",
+      "state": "implemented",
       "verification": [
+        "acedia_llm::pool::tests::a_direction_keeps_the_profile_it_started_with",
+        "acedia_llm::pool::tests::a_failover_failure_moves_to_the_next_profile_and_is_counted",
+        "acedia_llm::pool::tests::priorities_order_the_chain_after_its_head_and_equal_ranks_rotate",
+        "acedia_llm::pool::tests::an_open_breaker_is_skipped_and_the_head_is_tried_when_all_are_open",
+        "acedia_llm::pool::tests::a_profile_whose_window_cannot_hold_the_request_is_skipped",
+        "acedia_llm::pool::tests::transient_failures_trip_on_the_third_and_the_cooldown_escalates",
+        "acedia_llm::pool::tests::a_hard_failure_trips_at_once_and_a_success_clears_the_state",
+        "acedia_llm::pool::tests::a_content_refusal_moves_on_without_moving_the_profile_health",
+        "acedia_llm::pool::tests::a_malformed_request_is_returned_as_it_is",
+        "acedia_llm::pool::tests::an_operator_can_set_the_policy_of_the_breakers",
+        "acedia_llm::pool::tests::breaker_state_is_mirrored_restored_and_forgotten",
+        "acedia_llm::pool::tests::a_request_is_sized_from_its_text_tools_and_answer_budget",
+        "acedia_runtime::tests::desk::breaker_state_and_policy_survive_reopening_the_home",
+        "acedia_ui::host::selection_tests::a_profile_keeps_its_priority_and_window_and_a_cooling_one_can_be_recovered",
+        "acedia_cli::tests::desk::cli_sets_the_breaker_policy_and_lists_the_priority_of_a_profile",
         "acedia_runtime::tests::desk::a_profile_can_be_edited_or_removed_and_a_chain_bound_to_one_task",
         "acedia_cli::tests::desk::cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings",
         "acedia_ui::host::selection_tests::a_profile_can_be_edited_or_removed_and_a_chain_chosen_for_a_task"
       ],
-      "remaining": "a chain is tried in order with optional rotation, a profile that failed three times running is skipped for thirty seconds, and an insufficient context member is skipped. priorities, failover after a partial stream, persistent circuit breakers and cooldown tiers are missing"
+      "remaining": null,
+      "note": "acedia has no streaming completion, so the rule that a request which already delivered output is never sent to another profile has no case in this build. a streaming call must keep that rule when it is added."
     },
     {
       "id": "U100",

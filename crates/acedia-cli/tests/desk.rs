@@ -445,3 +445,81 @@ fn cli_creates_a_targeted_task_and_manages_its_intents_scope_and_settings() {
     assert!(stored().verify_audit().unwrap());
     let _: PathBuf = home.to_path_buf();
 }
+
+#[test]
+fn cli_sets_the_breaker_policy_and_lists_the_priority_of_a_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let settings = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"settings"), args].concat(), success)
+    };
+    let llm =
+        |args: &[&str], success: bool| run(&[std::slice::from_ref(&"llm"), args].concat(), success);
+    // the default policy is the ladder and three transient failures.
+    let shown = settings(&["show"], true);
+    assert!(
+        shown.contains("breakers\tsoft trip 3 (default)\tcooldown 1m, 5m, 30m"),
+        "{shown}"
+    );
+    // a setting is stored, reloaded from this home and shown again.
+    settings(
+        &["breakers", "--soft-trip", "1", "--cooldown-secs", "10"],
+        true,
+    );
+    let shown = settings(&["show"], true);
+    assert!(
+        shown.contains("breakers\tsoft trip 1\tcooldown 10s"),
+        "{shown}"
+    );
+    // an omitted option keeps the stored value.
+    settings(&["breakers", "--soft-trip", "0"], true);
+    assert!(settings(&["show"], true).contains("cooldown 10s"));
+    settings(&["breakers", "--cooldown-secs", "0"], false);
+    settings(&["breakers", "--soft-trip", "-5"], false);
+    settings(&["breakers", "--soft-trip", "101"], false);
+    // a breaker can be closed only for a profile that exists.
+    llm(&["recover", "missing"], false);
+    // a profile carries a priority and a context window.
+    llm(
+        &[
+            "add",
+            "--id",
+            "ranked",
+            "--provider",
+            "ollama",
+            "--model",
+            "local-model",
+            "--base-url",
+            "http://127.0.0.1:11434",
+            "--priority",
+            "5",
+            "--context-window",
+            "200000",
+        ],
+        true,
+    );
+    let shown = llm(&["list"], true);
+    assert!(
+        shown.contains("ranked\tollama\tlocal-model\thttp://127.0.0.1:11434\t5\t200000\tkeyless"),
+        "{shown}"
+    );
+    llm(&["recover", "ranked"], true);
+}
