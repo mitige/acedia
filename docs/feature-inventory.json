@@ -1381,12 +1381,18 @@
       "behavior": "Optional per-task Turbo automatic acceptance.",
       "invariants": "Turbo is locked atomically against pending/task updates; never decides `human_only` or no-task requests; target approval uses same transaction/pin semantics as human and records actor `turbo`. Target gate disabled produces system denial.",
       "integrations": "Tasks table `turbo`, approval UI.",
-      "acedia": "crates/acedia-core/src/store.rs",
-      "state": "in_progress",
+      "acedia": "crates/acedia-core/src/model.rs",
+      "state": "implemented",
       "verification": [
-        "acedia_core::guard::tests::mandatory_review_cannot_self_approve_or_reopen_a_decision"
+        "acedia_core::model::tests::turbo_decides_only_a_pending_request_of_its_task_that_is_not_marked_for_an_operator",
+        "acedia_core::model::tests::an_allowed_scope_is_applied_once_for_an_operator_and_for_turbo_alike",
+        "acedia_agent::runtime::tests::turbo_mode_accepts_a_command_and_a_gated_target_but_leaves_marked_requests_to_an_operator",
+        "acedia_runtime::tests::desk::turbo_mode_is_switched_by_the_operator_tied_to_the_selected_task_and_counted",
+        "cli_switches_the_turbo_mode_of_a_task",
+        "acedia_ui::host::selection_tests::the_tasks_panel_turns_turbo_mode_on_in_two_steps_and_off_at_once"
       ],
-      "remaining": "constructing a mandatory review leaves it pending even in turbo. the guard test does not establish persistent human-only rules, transactional task toggles, attribution or pin semantics"
+      "remaining": null,
+      "note": "turbo mode decides a request in the same lock of the workspace in which the mode of its task is read, so an acceptance cannot land after a switch off. a request a rule denies, a command that cannot be read and a question put to the operator are marked for an operator and are never decided by turbo. a gated target is accepted with the rule it asked for, as an operator's approval does, except when the target gate of the task is off"
     },
     {
       "id": "U086",
@@ -1973,7 +1979,7 @@
         "acedia_ui::host::selection_tests::a_count_that_cannot_be_read_is_reported_and_never_shown_as_zero"
       ],
       "remaining": null,
-      "note": "the count is read from the stored tasks, again on every event and every fifteen seconds. a read that fails leaves no count: the panel says that the count is unavailable. acedia has no control that puts a task in turbo mode, so that count stays at zero until one exists. see u085"
+      "note": "the count is read from the stored tasks, again on every event and every fifteen seconds. a read that fails leaves no count: the panel says that the count is unavailable. turbo mode is switched per task in the desktop or with acedia task turbo"
     },
     {
       "id": "U131",

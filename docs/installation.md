@@ -92,7 +92,28 @@ acedia --home /path/to/copy task posture
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
 
-no control puts a task in turbo mode in this release, so that count stays at zero.
+### turbo mode
+
+turbo mode lets a task act without an operator. each request the task raises is accepted at once, and the request is kept with `turbo` as the one who decided, so that what was accepted without a click can be read afterwards in the requests of the task.
+
+three kinds of request are never decided by turbo mode. they wait for an operator as before:
+
+- a command that a rule denies;
+- a command that cannot be read as a whole;
+- a question a worker puts to the operator.
+
+a request that belongs to no task is not decided either.
+
+a gated target is accepted the way an operator's approval works: the host becomes an exact rule of the task, in the same change. with the target gate of the task switched off, there is nothing to grant, and turbo mode accepts no target.
+
+the mode belongs to one task. in the desktop, the tasks panel has a control beside the gate of the selected task. turning the mode off happens at once. turning it on lets the task act on its own, so the first click only asks and a second click switches it on. on the command line:
+
+```sh
+acedia --home /path/to/copy task turbo <task-id> --on
+acedia --home /path/to/copy task turbo <task-id> --off
+```
+
+each switch is tied to the task as it was selected and leaves an audit row. a request that waits while the mode is switched on is accepted without further action. a request raised after the mode was switched off waits for an operator.
 
 ### the coverage ledger
 

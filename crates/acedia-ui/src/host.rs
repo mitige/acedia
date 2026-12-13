@@ -762,6 +762,14 @@ impl DesktopShell {
                     |_| {},
                     |ui, reason| ui.task_error = Some(reason),
                 ),
+                UiOp::SetTurbo { review, turbo } => self.form_op(
+                    self.selected_task()
+                        .and_then(|id| self.ui.project.task_review(id))
+                        == Some(review),
+                    |runtime| runtime.set_turbo(review, turbo),
+                    |ui| ui.turbo_confirm = false,
+                    |ui, reason| ui.task_error = Some(reason),
+                ),
                 UiOp::SetTargetGate { review, gate } => self.form_op(
                     self.selected_task()
                         .and_then(|id| self.ui.project.task_review(id))

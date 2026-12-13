@@ -547,6 +547,15 @@ impl Guard {
         }
     }
 
+    /// whether one of the stored rules denies this command. in turbo mode
+    /// such a command waits for an operator, and it is marked as one only an
+    /// operator may decide.
+    pub fn denied_by_rule(&self, tool: &str, command: &str) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.effect == RuleEffect::Deny && rule_matches(rule, tool, command))
+    }
+
     pub fn approval(&self, task_id: Id, subject: &str, detail: &str) -> Approval {
         // reaching the ask path is itself a requirement for human review.
         // never turn a mandatory question into an implicit turbo approval.

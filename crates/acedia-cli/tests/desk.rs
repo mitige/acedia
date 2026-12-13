@@ -1217,3 +1217,96 @@ fn cli_shows_the_target_gate_posture_and_turns_a_gate() {
         false,
     );
 }
+
+#[test]
+fn cli_switches_the_turbo_mode_of_a_task() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let task = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"task"), args].concat(), success)
+    };
+    let created = task(
+        &[
+            "new",
+            "--title",
+            "turbo fixture",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+        ],
+        true,
+    );
+    let task_id: acedia_core::Id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = task_id.to_string();
+    assert!(task(&["posture"], true).contains("turbo unfinished 0"));
+    // the mode is switched on, and the unfinished task is counted for it.
+    let shown = task(&["turbo", &id, "--on"], true);
+    assert!(
+        shown.starts_with(&format!("turbo mode on for task {task_id}.")),
+        "{shown}"
+    );
+    let shown = task(&["posture"], true);
+    assert!(shown.contains("1 unfinished tasks run in turbo"), "{shown}");
+    assert!(shown.contains("turbo unfinished 1"), "{shown}");
+    // the gate of the task is not changed by the mode.
+    assert!(
+        shown.contains("0 unfinished tasks without a target gate."),
+        "{shown}"
+    );
+    // the mode is switched off again.
+    let shown = task(&["turbo", &id, "--off"], true);
+    assert!(
+        shown.starts_with(&format!("turbo mode off for task {task_id}.")),
+        "{shown}"
+    );
+    assert!(task(&["posture"], true).contains("turbo unfinished 0"));
+    {
+        let runtime = acedia_runtime::AppRuntime::open(home).unwrap();
+        let events: Vec<String> = runtime
+            .database()
+            .audit_events(None)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.event)
+            .collect();
+        assert_eq!(
+            events.iter().filter(|event| *event == "turbo_on").count(),
+            1
+        );
+        assert_eq!(
+            events.iter().filter(|event| *event == "turbo_off").count(),
+            1
+        );
+    }
+    task(&["turbo", &id], false);
+    task(&["turbo", &id, "--on", "--off"], false);
+    task(
+        &["turbo", &acedia_core::Id::new_v4().to_string(), "--on"],
+        false,
+    );
+}

@@ -750,6 +750,33 @@ impl AppRuntime {
         Ok(())
     }
 
+    /// switches the turbo mode of the selected task. in that mode a request
+    /// the task raises is accepted without an operator, except a request
+    /// marked for an operator. the switch is tied to the exact task the
+    /// operator selected, it leaves an audit row, and it is one change of
+    /// the stored tasks: a request is never accepted after the mode is off.
+    pub fn set_turbo(&self, review: TaskReview, turbo: bool) -> Result<(), RuntimeError> {
+        let event = if turbo { "turbo_on" } else { "turbo_off" };
+        self.edit("operator", event, |ws| {
+            if ws.task_review(review.target.id) != Some(review) {
+                return Err(RuntimeError::SelectionChanged);
+            }
+            ws.set_turbo(review.target.id, turbo)
+                .map_err(|error| RuntimeError::Message(error.to_string()))?;
+            ws.activity(
+                Some(review.target.id),
+                "operator",
+                event,
+                if turbo {
+                    "requests of this task are accepted without an operator, except those marked for one"
+                } else {
+                    "requests of this task wait for an operator again"
+                },
+            );
+            Ok(())
+        })
+    }
+
     /// how the unfinished tasks stand in regard to the target gate and to
     /// turbo mode. the count is read from the stored tasks. when the stored
     /// state was changed by another process, the read is an error: a panel

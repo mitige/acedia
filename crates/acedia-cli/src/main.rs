@@ -394,6 +394,14 @@ enum TaskCommand {
         about = "show how the unfinished tasks stand in regard to the target gate and to turbo mode"
     )]
     Posture,
+    #[command(about = "switch the turbo mode of a task on or off")]
+    Turbo {
+        task_id: Id,
+        #[arg(long)]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+    },
     #[command(about = "turn the target gate of a task on or off")]
     Gate {
         task_id: Id,
@@ -959,6 +967,25 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
                 posture.ungated_unfinished_tasks,
                 posture.explicit_opt_out_tasks,
                 posture.turbo_unfinished_tasks
+            );
+        }
+        TaskCommand::Turbo { task_id, on, off } => {
+            if on == off {
+                bail!("pass --on or --off");
+            }
+            let review = runtime
+                .task(task_id)
+                .and_then(|task| runtime.workspace.read().task_review(task.id))
+                .ok_or_else(|| anyhow::anyhow!("unknown task"))?;
+            runtime.set_turbo(review, on)?;
+            println!(
+                "turbo mode {} for task {task_id}{}",
+                if on { "on" } else { "off" },
+                if on {
+                    ". requests of the task are accepted without an operator, except those marked for one"
+                } else {
+                    ". requests of the task wait for an operator again"
+                }
             );
         }
         TaskCommand::Gate { task_id, on, off } => {

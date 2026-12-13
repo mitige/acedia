@@ -581,8 +581,25 @@ pub(crate) async fn bash(
         turbo: task.turbo,
     };
     let mut decision = guard.intercept("bash", &command);
+    // a request only an operator may decide: a rule denies the command, or
+    // the program is one that is never allowed for good. turbo mode leaves
+    // it to the operator.
+    let human_only = guard.denied_by_rule("bash", &command) || always_allow_denied(&single.argv[0]);
     if decision == InterceptDecision::AllowByRule && always_allow_denied(&single.argv[0]) {
         decision = InterceptDecision::Ask;
+    }
+    if decision == InterceptDecision::AllowByTurbo && !human_only {
+        // turbo mode accepts the request for the task and records who
+        // decided. the mode is read again under the lock of the workspace,
+        // so an acceptance never lands after the mode was switched off.
+        let accepted = {
+            let mut workspace = runtime.workspace.write();
+            ToolRuntime::check_context(&workspace, ctx)?;
+            workspace.accept_for_turbo(guard.approval(ctx.task_id, "bash", &command))
+        };
+        if accepted.is_none() {
+            decision = InterceptDecision::Ask;
+        }
     }
     match decision {
         InterceptDecision::DenyByRule => {
@@ -607,7 +624,10 @@ pub(crate) async fn bash(
                     return Err(ToolError::ApprovalPending(id));
                 }
                 None => {
-                    let approval = guard.approval(ctx.task_id, "bash", &command);
+                    let mut approval = guard.approval(ctx.task_id, "bash", &command);
+                    if human_only {
+                        approval = approval.marked_human_only();
+                    }
                     let id = approval.id;
                     runtime.workspace.write().approvals.insert(id, approval);
                     runtime.workspace.write().activity(
@@ -631,10 +651,15 @@ pub(crate) async fn bash(
                 )));
             }
             GateDecision::Ask => {
-                let _ = approval_for_target(runtime, ctx, host).await;
-                return Err(ToolError::Denied(format!(
-                    "{host} needs operator approval before a command may name it"
-                )));
+                let approved = approval_for_target(runtime, ctx, host).await.is_ok();
+                // a decision widened the scope. the rule is read again before
+                // the command goes on.
+                let scope = runtime.workspace.read().tasks[&ctx.task_id].scope.clone();
+                if !(approved && evaluate_scope(&scope, host, true) == GateDecision::Allow) {
+                    return Err(ToolError::Denied(format!(
+                        "{host} needs operator approval before a command may name it"
+                    )));
+                }
             }
             GateDecision::Allow => {}
         }

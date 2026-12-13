@@ -2494,3 +2494,152 @@ async fn coverage_report_lists_every_open_item_and_never_calls_a_target_clean() 
             .ok
     );
 }
+
+#[tokio::test]
+async fn turbo_mode_accepts_a_command_and_a_gated_target_but_leaves_marked_requests_to_an_operator()
+{
+    let root = tempfile::tempdir().unwrap();
+    let spill = tempfile::tempdir().unwrap();
+    // a rule denies one program.
+    let deny = InterceptRule::argv(RuleEffect::Deny, &["whoami"]);
+    let mut fixture = runtime_with_backend(ExecutionBackend::LocalDevelopmentOnly, vec![deny]);
+    fixture.runtime = fixture
+        .runtime
+        .clone()
+        .with_run_root(root.path().to_path_buf(), spill.path().to_path_buf())
+        .with_limits(ToolLimits {
+            approval_wait: std::time::Duration::ZERO,
+            ..ToolLimits::default()
+        });
+    async fn run(fixture: &Fixture, command: &str) -> super::ToolResult {
+        let worker = fixture.worker();
+        fixture
+            .call(&worker, "bash", json!({"command": command}))
+            .await
+    }
+    // outside the mode a command waits for an operator.
+    let waiting = run(&fixture, "printf outside").await;
+    assert!(!waiting.ok, "{}", waiting.output);
+    assert!(waiting.output.contains("is pending"), "{}", waiting.output);
+    assert!(
+        fixture
+            .workspace
+            .read()
+            .approvals
+            .values()
+            .all(|request| request.review_actor() == "pending")
+    );
+    // in the mode the command runs, and the request says who decided.
+    fixture
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&fixture.task_id)
+        .unwrap()
+        .turbo = true;
+    let ran = run(&fixture, "printf inside").await;
+    assert!(ran.ok && !ran.held, "{}", ran.output);
+    {
+        let ws = fixture.workspace.read();
+        let decided = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "printf inside")
+            .expect("the request is recorded");
+        assert_eq!(decided.review_actor(), "turbo");
+        assert_eq!(decided.decision, acedia_core::ApprovalDecision::Allowed);
+        assert!(!decided.human_only);
+        assert!(
+            ws.activities
+                .iter()
+                .any(|activity| activity.event == "turbo_approved")
+        );
+    }
+    // a program a rule denies waits for an operator, and the request carries
+    // the mark. the waiting loop leaves it alone.
+    let marked = run(&fixture, "whoami").await;
+    assert!(!marked.ok, "{}", marked.output);
+    assert!(marked.output.contains("is pending"), "{}", marked.output);
+    let request = {
+        let ws = fixture.workspace.read();
+        let request = ws
+            .approvals
+            .values()
+            .find(|request| request.detail == "whoami")
+            .unwrap()
+            .clone();
+        assert!(request.human_only && request.is_pending());
+        request
+    };
+    assert_eq!(
+        fixture.runtime.await_approval(request.id).await,
+        Err(ToolError::ApprovalPending(request.id))
+    );
+    assert!(fixture.workspace.read().approvals[&request.id].is_pending());
+    // a gated target is accepted in the same way as by an operator: the
+    // host becomes a rule of the task, and the command goes on.
+    let before = fixture.workspace.read().tasks[&fixture.task_id].scope.len();
+    let scoped = run(&fixture, "curl -s -o /dev/null http://10.0.0.5/").await;
+    assert!(!scoped.held, "{}", scoped.output);
+    assert!(
+        !scoped.output.contains("needs operator approval"),
+        "{}",
+        scoped.output
+    );
+    {
+        let ws = fixture.workspace.read();
+        let target = ws
+            .approvals
+            .values()
+            .find(|request| request.target.as_deref() == Some("10.0.0.5"))
+            .expect("the target was requested");
+        assert_eq!(target.review_actor(), "turbo");
+        assert!(target.scope_applied_at.is_some());
+        assert!(
+            ws.tasks[&fixture.task_id]
+                .scope
+                .contains(&acedia_core::ScopeRule::allow("10.0.0.5"))
+        );
+        assert_eq!(ws.tasks[&fixture.task_id].scope.len(), before + 1);
+    }
+    // with the target gate off there is nothing to grant. turbo mode accepts
+    // no target then, and the scope is not widened.
+    fixture
+        .workspace
+        .write()
+        .set_target_gate(fixture.task_id, false)
+        .unwrap();
+    let refused = run(&fixture, "curl -s -o /dev/null http://10.0.0.6/").await;
+    assert!(!refused.ok, "{}", refused.output);
+    assert!(
+        refused.output.contains("needs operator approval"),
+        "{}",
+        refused.output
+    );
+    {
+        let ws = fixture.workspace.read();
+        let target = ws
+            .approvals
+            .values()
+            .find(|request| request.target.as_deref() == Some("10.0.0.6"))
+            .expect("the target was requested");
+        assert!(target.is_pending());
+        assert!(target.scope_applied_at.is_none());
+        assert!(
+            !ws.tasks[&fixture.task_id]
+                .scope
+                .contains(&acedia_core::ScopeRule::allow("10.0.0.6"))
+        );
+    }
+    // outside the mode again, a command waits as before.
+    fixture
+        .workspace
+        .write()
+        .tasks
+        .get_mut(&fixture.task_id)
+        .unwrap()
+        .turbo = false;
+    let again = run(&fixture, "printf after").await;
+    assert!(!again.ok);
+    assert!(again.output.contains("is pending"), "{}", again.output);
+}

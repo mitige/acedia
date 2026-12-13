@@ -6,8 +6,8 @@ use acedia_core::guard::{
 };
 use acedia_core::store::ApprovalChange;
 use acedia_core::{
-    Approval, ApprovalActor, ApprovalDecision, ApprovalReview, GateDecision, Id, NodeStatus,
-    ScopeRule, TaskPhase, Workspace, evaluate_scope, now,
+    Approval, ApprovalDecision, ApprovalReview, GateDecision, Id, NodeStatus, TaskPhase, Workspace,
+    evaluate_scope, now,
 };
 
 fn invalid(reason: &str) -> RuntimeError {
@@ -44,44 +44,19 @@ fn scope_owner(workspace: &Workspace, approval: &Approval) -> Result<Id, Runtime
     Ok(company.id)
 }
 
+/// the displayed host of an allowed request becomes an exact rule. an
+/// operator and turbo mode share this one path, and the record says which of
+/// them decided.
 fn apply_scope(workspace: &mut Workspace, approval: &mut Approval) -> Result<(), RuntimeError> {
-    if approval.decision != ApprovalDecision::Allowed
-        || approval.actor_class != Some(ApprovalActor::Human)
-        || approval.decided_by.as_deref() != Some("operator")
-        || approval.scope_applied_at.is_some()
-    {
-        return Err(invalid(
-            "a scope request must be allowed and may be applied only once",
-        ));
-    }
-    let company = scope_owner(workspace, approval)?;
-    let target = approval
-        .scope_host()
-        .ok_or_else(|| invalid("missing approved host"))?;
-    let scope = if approval.subject == "company scope" {
-        &mut workspace
-            .companies
-            .get_mut(&company)
-            .ok_or_else(|| invalid("unknown company"))?
-            .scope
-    } else {
-        &mut workspace
-            .tasks
-            .get_mut(&approval.task_id)
-            .ok_or_else(|| invalid("unknown task"))?
-            .scope
-    };
-    let rule = ScopeRule::allow(target);
-    if !scope.contains(&rule) {
-        scope.push(rule);
-    }
+    // the owner of the scope is checked first, as for every request.
+    scope_owner(workspace, approval)?;
+    // the decision was taken on a copy of the request. the stored request
+    // carries it from here on.
+    workspace.approvals.insert(approval.id, approval.clone());
+    workspace
+        .apply_approved_scope(approval.id)
+        .map_err(|error| invalid(&error.to_string()))?;
     approval.scope_applied_at = Some(now());
-    workspace.activity(
-        Some(approval.task_id),
-        "operator",
-        "scope_approved",
-        &approval.id.to_string(),
-    );
     Ok(())
 }
 

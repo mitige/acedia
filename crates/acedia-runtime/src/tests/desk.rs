@@ -1954,3 +1954,61 @@ async fn turning_the_target_gate_off_is_an_audited_choice_tied_to_the_selected_t
     assert_eq!(posture.explicit_opt_out_tasks, 1);
     assert_eq!(posture.ungated_unfinished_tasks, 1);
 }
+
+#[tokio::test]
+async fn turbo_mode_is_switched_by_the_operator_tied_to_the_selected_task_and_counted() {
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    let review = app.workspace.read().task_review(task).unwrap();
+    assert!(!app.workspace.read().tasks[&task].turbo);
+    assert_eq!(app.target_gate_posture().unwrap().turbo_unfinished_tasks, 0);
+    // a change to the task makes the earlier selection stale.
+    app.add_scope_rule(review, acedia_core::ScopeDecision::Allow, "127.0.0.2")
+        .unwrap();
+    assert!(app.set_turbo(review, true).is_err());
+    assert!(!app.workspace.read().tasks[&task].turbo);
+    let review = app.workspace.read().task_review(task).unwrap();
+    // the mode is switched on for the task as it stands.
+    app.set_turbo(review, true).unwrap();
+    assert!(app.workspace.read().tasks[&task].turbo);
+    assert_eq!(app.target_gate_posture().unwrap().turbo_unfinished_tasks, 1);
+    // the gate of the task is not changed by the mode.
+    assert!(app.workspace.read().tasks[&task].target_gate);
+    // the switch changed the task, so the selection of before is stale.
+    assert!(app.set_turbo(review, false).is_err());
+    let review = app.workspace.read().task_review(task).unwrap();
+    app.set_turbo(review, false).unwrap();
+    assert!(!app.workspace.read().tasks[&task].turbo);
+    assert_eq!(app.target_gate_posture().unwrap().turbo_unfinished_tasks, 0);
+    // each switch leaves an audit row and an activity.
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert_eq!(
+        events.iter().filter(|event| *event == "turbo_on").count(),
+        1
+    );
+    assert_eq!(
+        events.iter().filter(|event| *event == "turbo_off").count(),
+        1
+    );
+    let activities = app.workspace.read().activities.clone();
+    assert!(activities.iter().any(|activity| {
+        activity.task_id == Some(task)
+            && activity.actor == "operator"
+            && activity.event == "turbo_on"
+    }));
+    // the mode is stored with the home. it is read again by a new process.
+    let review = app.workspace.read().task_review(task).unwrap();
+    app.set_turbo(review, true).unwrap();
+    drop(app);
+    let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    let task = only_task(&app);
+    assert!(app.workspace.read().tasks[&task].turbo);
+    assert_eq!(app.target_gate_posture().unwrap().turbo_unfinished_tasks, 1);
+}

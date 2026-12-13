@@ -1,8 +1,26 @@
-# checkpoint: the target gate and the posture of the unfinished tasks
+# checkpoint: turbo mode for a task
 
-the working tree is based on `9f33d2c`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `fb2066e`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## turbo mode for a task
+
+**turbo mode let a command through and left no trace of it.** the guard of a task in that mode answered a command at once. no request was kept, so nothing said afterwards what had been accepted without an operator. the mode could not be switched on. it now follows the reference.
+
+- **what turbo decides.** a request of a task in the mode is accepted at once, and the request is kept with `turbo` as the one who decided. an operator is not recorded as having decided it.
+- **what is left to an operator.** a command that a rule denies. a command that cannot be read as a whole. a question a worker puts to the operator. a request that belongs to no task. each of these waits as before.
+- **a gated target.** turbo accepts it the way an operator's approval works: the host becomes an exact rule of the task, in the same change. one function in the model serves the operator and turbo, and the record says which of them decided. with the target gate of the task switched off there is nothing to grant, and turbo accepts no target. an operator is refused the same way.
+- **the mode and a decision never interleave.** the mode is read again in the same lock of the workspace in which the request is decided. an acceptance cannot land after a switch off. a request that waits while the mode is switched on is accepted without further action.
+- **the switch.** the mode belongs to one task. `acedia task turbo` sets it. in the desktop, the tasks panel has a control beside the gate. turning the mode off happens at once. turning it on lets the task act on its own, so the first click only asks. each switch is tied to the task as it was selected and leaves an audit row. the warning of [the last round](#the-target-gate-and-the-posture-of-the-unfinished-tasks) now counts tasks in the mode.
+
+**two holes that the tests found before anything was published.** a request presented a second time was decided a second time, over the record of the first decision. a stored request is now decided only where it lies, and only once. and a question put to an operator was open to turbo, because such a question carries a task once it holds a direction. it is never decided by turbo now.
+
+**one behaviour became simpler for workers.** when an operator or turbo approves a gated target, the command that asked for it used to be refused once more and had to be sent again. it now reads the widened scope and goes on.
+
+**what was observed.** [two model tests](<../crates/acedia-core/src/model.rs>) decided a request of a task in the mode, refused a marked request, a request without a task, an operator question and a second decision, and applied an allowed scope once for an operator and for turbo alike. [a tool test](<../crates/acedia-agent/src/runtime/tests.rs>) ran a command in the mode with its record, saw a denied program wait with the mark, saw a gated target accepted with its rule, and saw nothing granted with the gate off. the switch was covered by a runtime test, a command line test and a desktop test.
+
+the inventory now counts 11 implemented rows, 94 in progress and 37 planned. [u085](<feature-inventory.md>) is the eleventh.
 
 ## the target gate and the posture of the unfinished tasks
 
@@ -17,7 +35,7 @@ the working tree is based on `9f33d2c`, above the foundation `f90686f`. the loca
 
 **what was observed.** [a model test](<../crates/acedia-core/src/model.rs>) counted tasks in each phase and told a choice from an absence. [a runtime test](<../crates/acedia-runtime/src/tests/desk.rs>) saw a stale selection refused, an audit row written, the count withheld from a runtime that fell behind, and the choice kept across a reopen. the command line, the two-step control and the unavailable count were each covered by a desktop or command line test.
 
-**what is still missing.** no control puts a task in turbo mode, so that count stays at zero. the inventory keeps this with [u085](<feature-inventory.md>).
+**what was missing then.** no control put a task in turbo mode, so that count stayed at zero. [the next round](#turbo-mode-for-a-task) added the switch.
 
 acedia has no event for a window that regains focus. the count is read on every change and every fifteen seconds instead.
 
@@ -385,7 +403,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 484 tests passed with no failures or ignores: 96 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 84 agent, 74 runtime, 84 ui, 16 cli integration and 19 verifier tests. all 479 from the previous checkpoint still passed, with five additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 490 tests passed with no failures or ignores: 98 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 85 agent, 75 runtime, 85 ui, 17 cli integration and 19 verifier tests. all 484 from the previous checkpoint still passed, with six additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -425,7 +443,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 551 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 584 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 556 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 589 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -449,7 +467,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the scenes that show the tasks panel changed, because the panel has a new control and describes the gate of the selected task. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `42274ce1f405160e9b23f56794ed48ec0a2a7cc039c6b3fa203c2c77879ae795`. the llm and verifier hashes did not change. the installer repeated the same 484 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the scenes that show the tasks panel changed, because the panel has a control for turbo mode and says whether the mode is on. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `bf305660a6fd99cdf18366bde837553bfbd1e8590b0f4dffced52cab7fe679dd`. the llm and verifier hashes did not change. the installer repeated the same 490 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the target gate and the posture of the unfinished tasks
+
+the earlier verification compared the same twelve rune scenes. the scenes that show the tasks panel had changed with the control for the gate. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `42274ce1f405160e9b23f56794ed48ec0a2a7cc039c6b3fa203c2c77879ae795`. the installer repeated 484 tests before copying binaries.
 
 ## previous installation: the coverage ledger of a task
 

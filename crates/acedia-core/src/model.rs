@@ -708,7 +708,13 @@ pub struct Approval {
     pub company_id: Option<Id>,
     #[serde(default)]
     pub scope_applied_at: Option<i64>,
+    /// only an operator may decide this request. turbo mode never accepts it.
+    #[serde(default)]
+    pub human_only: bool,
 }
+
+/// the actor recorded with a request that turbo mode accepted.
+pub const TURBO_ACTOR: &str = "turbo";
 
 /// opaque identity of the exact request reviewed, including the task, held
 /// intent and unabridged input. no untrusted text is carried by a click.
@@ -757,7 +763,43 @@ impl Approval {
             target: None,
             company_id: None,
             scope_applied_at: None,
+            human_only: false,
         }
+    }
+
+    /// marks a request that only an operator may decide: a rule denies the
+    /// command, or the command cannot be read as a whole. turbo mode never
+    /// accepts it.
+    pub fn marked_human_only(mut self) -> Self {
+        self.human_only = true;
+        self
+    }
+
+    /// whether turbo mode may decide this request now. it never decides a
+    /// request marked for an operator, and never one that belongs to no task
+    /// or is no longer pending.
+    pub fn turbo_may_decide(&self) -> bool {
+        self.is_pending()
+            && !self.human_only
+            && !self.task_id.is_nil()
+            // a question put to the operator is answered by an operator.
+            && self.node_id.is_none()
+            && self.subject != "operator question"
+    }
+
+    /// turbo mode accepts the request for a task. the request is recorded
+    /// with `turbo` as the one who decided, so that what was accepted
+    /// without an operator can be read afterwards. no other actor is
+    /// recorded: an operator did not decide.
+    pub fn decide_by_turbo(&mut self) -> bool {
+        if !self.turbo_may_decide() {
+            return false;
+        }
+        self.decision = ApprovalDecision::Allowed;
+        self.decided_by = Some(TURBO_ACTOR.to_owned());
+        self.actor_class = None;
+        self.decided_at = Some(now());
+        true
     }
 
     /// only a single, canonical, bounded host is reviewable as a grant.
@@ -945,6 +987,10 @@ pub enum ModelError {
     EmptyFrontier,
     #[error("this intent is {0}, so that action does not apply")]
     IntentState(&'static str),
+    #[error("unknown request: {0}")]
+    UnknownRequest(Id),
+    #[error("{0}")]
+    Refused(&'static str),
 }
 
 /// one side of the conversation between the operator and the main agent
@@ -1859,6 +1905,148 @@ impl Workspace {
             .collect()
     }
 
+    /// turbo mode accepts a request for a task in that mode. the mode and
+    /// the request are read under the one lock of the workspace, so an
+    /// acceptance never lands after the mode was switched off. `None` when
+    /// turbo does not decide the request: the task is not in the mode, the
+    /// request belongs to no task or is marked for an operator. the request
+    /// is then left exactly as it was.
+    pub fn accept_for_turbo(&mut self, mut approval: Approval) -> Option<Id> {
+        // a request that is already stored is decided where it lies.
+        if self.approvals.contains_key(&approval.id) {
+            return self.decide_for_turbo(approval.id);
+        }
+        let turbo = self
+            .tasks
+            .get(&approval.task_id)
+            .filter(|task| task.id == approval.task_id)
+            .is_some_and(|task| task.turbo);
+        if !turbo || !approval.decide_by_turbo() {
+            return None;
+        }
+        let id = approval.id;
+        let task_id = approval.task_id;
+        self.approvals.insert(id, approval);
+        self.turbo_decided(task_id, id);
+        Some(id)
+    }
+
+    /// turbo mode decides a request that was raised before and is still
+    /// pending, as one does while a worker waits for it. `None` when turbo
+    /// does not decide it: the request is left exactly as it was.
+    pub fn decide_for_turbo(&mut self, id: Id) -> Option<Id> {
+        let (task_id, may) = {
+            let approval = self.approvals.get(&id)?;
+            (approval.task_id, approval.turbo_may_decide())
+        };
+        let turbo = self
+            .tasks
+            .get(&task_id)
+            .filter(|task| task.id == task_id)
+            .is_some_and(|task| task.turbo);
+        if !may || !turbo {
+            return None;
+        }
+        if !self.approvals.get_mut(&id)?.decide_by_turbo() {
+            return None;
+        }
+        self.turbo_decided(task_id, id);
+        Some(id)
+    }
+
+    fn turbo_decided(&mut self, task_id: Id, id: Id) {
+        self.activity(
+            Some(task_id),
+            TURBO_ACTOR,
+            "turbo_approved",
+            &id.to_string(),
+        );
+    }
+
+    /// switches the turbo mode of a task. the switch is one change of the
+    /// workspace, like every decision on a request, so the two never
+    /// interleave.
+    pub fn set_turbo(&mut self, task: Id, turbo: bool) -> Result<(), ModelError> {
+        let task = self
+            .tasks
+            .get_mut(&task)
+            .ok_or(ModelError::UnknownTask(task))?;
+        task.turbo = turbo;
+        task.updated_at = now();
+        Ok(())
+    }
+
+    /// applies the scope a request asked for, as the one who allowed it
+    /// decided. the displayed host becomes an exact rule of the task or of
+    /// its company. a request is applied once, and only after it was
+    /// allowed. a target request is applied only while the target gate of
+    /// the task is on: with the gate off there is nothing to grant.
+    pub fn apply_approved_scope(&mut self, id: Id) -> Result<(), ModelError> {
+        let approval = self
+            .approvals
+            .get(&id)
+            .filter(|approval| approval.id == id)
+            .cloned()
+            .ok_or(ModelError::UnknownRequest(id))?;
+        let decided = matches!(
+            (approval.actor_class, approval.decided_by.as_deref()),
+            (Some(ApprovalActor::Human), Some("operator")) | (None, Some(TURBO_ACTOR))
+        );
+        if approval.decision != ApprovalDecision::Allowed
+            || !decided
+            || approval.scope_applied_at.is_some()
+        {
+            return Err(ModelError::Refused(
+                "a scope request must be allowed and may be applied only once",
+            ));
+        }
+        let task = self
+            .tasks
+            .get(&approval.task_id)
+            .filter(|task| task.id == approval.task_id)
+            .ok_or(ModelError::UnknownTask(approval.task_id))?;
+        if approval.subject == "target" && !task.target_gate {
+            return Err(ModelError::Refused(
+                "the target gate of the task is off, so no target can be granted",
+            ));
+        }
+        let company = approval
+            .company_id
+            .filter(|company| self.companies.contains_key(company))
+            .ok_or(ModelError::UnknownTask(approval.task_id))?;
+        let target = approval
+            .scope_host()
+            .ok_or(ModelError::Refused("missing approved host"))?
+            .to_owned();
+        let scope = if approval.subject == "company scope" {
+            &mut self
+                .companies
+                .get_mut(&company)
+                .ok_or(ModelError::UnknownTask(company))?
+                .scope
+        } else {
+            &mut self
+                .tasks
+                .get_mut(&approval.task_id)
+                .ok_or(ModelError::UnknownTask(approval.task_id))?
+                .scope
+        };
+        let rule = ScopeRule::allow(target);
+        if !scope.contains(&rule) {
+            scope.push(rule);
+        }
+        let applied = now();
+        let approval = self
+            .approvals
+            .get_mut(&id)
+            .ok_or(ModelError::UnknownTask(id))?;
+        approval.scope_applied_at = Some(applied);
+        let actor = approval.decided_by.clone().unwrap_or_default();
+        let task_id = approval.task_id;
+        self.activity(Some(task_id), &actor, "scope_approved", &id.to_string());
+        Ok(())
+    }
+
     /// an operator question holds its intent until an operator answers.
     pub fn ask_operator(&mut self, intent_id: Id, question: &str) -> Id {
         let mut approval = Approval::pending(Id::nil(), "operator question", question, 0);
@@ -2479,5 +2667,174 @@ mod tests {
         for id in [gated, turbo, failed, timed_out, archived] {
             let _ = id;
         }
+    }
+
+    /// turbo mode decides a pending request of a task in that mode, records
+    /// who decided, and leaves every other request exactly as it was.
+    #[test]
+    fn turbo_decides_only_a_pending_request_of_its_task_that_is_not_marked_for_an_operator() {
+        let mut workspace = Workspace::default();
+        let company = workspace.add_company("laboratory", vec![]);
+        let mut task = Task::new(company, "fixture", vec![ScopeRule::allow("127.0.0.1")]);
+        task.authorized = true;
+        task.turbo = true;
+        let task = workspace.create_task(task).unwrap();
+        let request = Approval::pending(task, "bash", "printf hello", 10);
+        // a request of a task outside the mode is not decided.
+        workspace.set_turbo(task, false).unwrap();
+        assert!(workspace.accept_for_turbo(request.clone()).is_none());
+        assert!(workspace.approvals.is_empty());
+        workspace.set_turbo(task, true).unwrap();
+        // a request marked for an operator is not decided, even in the mode.
+        assert!(
+            workspace
+                .accept_for_turbo(request.clone().marked_human_only())
+                .is_none()
+        );
+        // the same holds for a stored request that carries the mark.
+        let mut marked = request.clone().marked_human_only();
+        marked.id = Id::new_v4();
+        let marked_id = marked.id;
+        workspace.approvals.insert(marked_id, marked);
+        assert!(workspace.decide_for_turbo(marked_id).is_none());
+        assert!(workspace.approvals[&marked_id].is_pending());
+        workspace.approvals.remove(&marked_id);
+        // so is one that belongs to no task.
+        let mut loose = Approval::pending(Id::nil(), "bash", "printf hello", 10);
+        loose.task_id = Id::nil();
+        assert!(workspace.accept_for_turbo(loose).is_none());
+        assert!(workspace.approvals.is_empty());
+        assert!(
+            !workspace
+                .activities
+                .iter()
+                .any(|a| a.event == "turbo_approved")
+        );
+        // a request of the task in the mode is accepted and recorded.
+        let id = request.id;
+        assert_eq!(workspace.accept_for_turbo(request.clone()), Some(id));
+        let decided = workspace.approvals[&id].clone();
+        assert_eq!(decided.decision, ApprovalDecision::Allowed);
+        assert_eq!(decided.decided_by.as_deref(), Some(TURBO_ACTOR));
+        // no operator is recorded as the one who decided.
+        assert_eq!(decided.actor_class, None);
+        assert_eq!(decided.review_actor(), "turbo");
+        assert!(decided.decided_at.is_some());
+        assert!(workspace.activities.iter().any(|a| a.task_id == Some(task)
+            && a.actor == TURBO_ACTOR
+            && a.event == "turbo_approved"));
+        // a request is decided once: neither a copy of it nor the stored
+        // request itself is decided a second time.
+        assert!(workspace.accept_for_turbo(request.clone()).is_none());
+        assert!(workspace.decide_for_turbo(id).is_none());
+        assert_eq!(workspace.approvals.len(), 1);
+        assert_eq!(workspace.approvals[&id].decided_at, decided.decided_at);
+        // a request raised while the mode was on is not decided once it is
+        // off: the mode is read again at the decision.
+        let later = Approval::pending(task, "bash", "printf again", 10);
+        workspace.set_turbo(task, false).unwrap();
+        assert!(workspace.accept_for_turbo(later.clone()).is_none());
+        assert!(!workspace.approvals.contains_key(&later.id));
+        // an operator still decides a request as before, and it is recorded
+        // as theirs.
+        let id = workspace.approvals.values().next().unwrap().id;
+        let _ = id;
+        let plain = Approval::pending(task, "bash", "printf plain", 10);
+        let plain_id = plain.id;
+        workspace.approvals.insert(plain_id, plain);
+        assert!(
+            workspace
+                .approvals
+                .get_mut(&plain_id)
+                .unwrap()
+                .decide(true, "operator")
+        );
+        assert_eq!(workspace.approvals[&plain_id].review_actor(), "operator");
+        // an unknown task is refused for the switch.
+        assert!(workspace.set_turbo(Id::new_v4(), true).is_err());
+    }
+
+    /// the scope of an allowed request is applied the same way for an
+    /// operator and for turbo mode. with the target gate off, no target is
+    /// granted to either.
+    #[test]
+    fn an_allowed_scope_is_applied_once_for_an_operator_and_for_turbo_alike() {
+        let mut workspace = Workspace::default();
+        let company = workspace.add_company("laboratory", vec![]);
+        let mut task = Task::new(company, "fixture", vec![ScopeRule::allow("127.0.0.1")]);
+        task.authorized = true;
+        task.turbo = true;
+        let task = workspace.create_task(task).unwrap();
+        let rule = |host: &str| ScopeRule::allow(host);
+        // turbo mode accepts a gated target and the host becomes a rule of the
+        // task, in the same change.
+        let target = workspace.request_scope(task, "target", "10.0.0.5", "fixture");
+        assert_eq!(workspace.decide_for_turbo(target), Some(target));
+        workspace.apply_approved_scope(target).unwrap();
+        assert!(workspace.tasks[&task].scope.contains(&rule("10.0.0.5")));
+        assert!(workspace.approvals[&target].scope_applied_at.is_some());
+        assert!(
+            workspace
+                .activities
+                .iter()
+                .any(|a| a.event == "scope_approved"
+                    && a.actor == TURBO_ACTOR
+                    && a.detail == target.to_string())
+        );
+        // a scope is applied once.
+        assert!(workspace.apply_approved_scope(target).is_err());
+        assert_eq!(
+            workspace
+                .tasks
+                .get(&task)
+                .unwrap()
+                .scope
+                .iter()
+                .filter(|r| **r == rule("10.0.0.5"))
+                .count(),
+            1
+        );
+        // a request that was not allowed has no scope to apply.
+        let open = workspace.request_scope(task, "target", "10.0.0.6", "fixture");
+        assert!(workspace.apply_approved_scope(open).is_err());
+        assert!(workspace.approvals[&open].scope_applied_at.is_none());
+        // with the target gate off, turbo mode accepts nothing for a target.
+        // an operator is refused the same way.
+        workspace.set_target_gate(task, false).unwrap();
+        let gated = workspace.request_scope(task, "target", "10.0.0.7", "fixture");
+        assert!(
+            workspace
+                .approvals
+                .get_mut(&gated)
+                .unwrap()
+                .decide(true, "operator")
+        );
+        let refused = workspace
+            .apply_approved_scope(gated)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("target gate of the task is off"),
+            "{refused}"
+        );
+        assert!(!workspace.tasks[&task].scope.contains(&rule("10.0.0.7")));
+        assert!(workspace.approvals[&gated].scope_applied_at.is_none());
+        // a request that is only pending is not applied either.
+        assert!(workspace.apply_approved_scope(open).is_err());
+        // an operator question is never decided by turbo mode.
+        let intent = workspace
+            .insert_node(ExplorationNode::new(
+                task,
+                NodeKind::Intent,
+                "a direction",
+                "read",
+            ))
+            .unwrap();
+        let question = workspace.ask_operator(intent, "which port");
+        // the request is stored, so it is decided where it lies.
+        assert!(workspace.decide_for_turbo(question).is_none());
+        assert!(workspace.approvals[&question].is_pending());
+        // an unknown request is refused.
+        assert!(workspace.apply_approved_scope(Id::new_v4()).is_err());
     }
 }

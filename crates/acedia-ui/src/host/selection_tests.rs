@@ -1421,6 +1421,61 @@ fn a_count_that_cannot_be_read_is_reported_and_never_shown_as_zero() {
 }
 
 #[test]
+fn the_tasks_panel_turns_turbo_mode_on_in_two_steps_and_off_at_once() {
+    let mut f = fixture(TaskPhase::Ready);
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("off. each request of this task waits for an operator"),
+        "{shown}"
+    );
+    assert!(!shown.contains("run in turbo"), "{shown}");
+    // turning turbo mode on lets the task act without an operator. the first
+    // click only asks, and the mode is still off.
+    f.click("turbo-on");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(f.shell.state.ui.turbo_confirm);
+    assert!(f.shell.find("turbo-confirm").is_some() && f.shell.find("turbo-keep").is_some());
+    assert!(!f.app.workspace.read().tasks[&f.first].turbo);
+    f.click("turbo-keep");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(!f.shell.state.ui.turbo_confirm);
+    assert!(!f.app.workspace.read().tasks[&f.first].turbo);
+    // the second click switches the mode on. the warning counts the task.
+    f.click("turbo-on");
+    f.shell.frame(2.0 + f.epoch);
+    f.click("turbo-confirm");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains(
+            "on. a request of this task is accepted without an operator, except one marked for an operator"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("1 unfinished tasks run in turbo"), "{shown}");
+    assert!(f.app.workspace.read().tasks[&f.first].turbo);
+    // the question is not kept for another task.
+    f.click(&format!("task-{}", f.second));
+    f.shell.frame(2.0 + f.epoch);
+    f.click("turbo-on");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(f.shell.state.ui.turbo_confirm);
+    f.click(&format!("task-{}", f.first));
+    assert!(!f.shell.state.ui.turbo_confirm);
+    // turning the mode off happens at once, and the warning goes with it.
+    f.shell.frame(2.0 + f.epoch);
+    f.click("turbo-off");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(!shown.contains("run in turbo"), "{shown}");
+    assert!(!f.app.workspace.read().tasks[&f.first].turbo);
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

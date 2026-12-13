@@ -1008,6 +1008,36 @@ impl ToolRuntime {
         loop {
             let remaining = {
                 let mut workspace = self.workspace.write();
+                // turbo mode decides a pending request of a task in that mode
+                // while it waits. the mode and the request are read under the
+                // one lock, so this cannot interleave with a switch of the
+                // mode. a request marked for an operator is left alone.
+                let waiting = workspace
+                    .approvals
+                    .get(&id)
+                    .filter(|request| request.id == id)
+                    .cloned()
+                    .ok_or_else(|| ToolError::Denied("approval unavailable".into()))?;
+                if waiting.turbo_may_decide() {
+                    // a target request goes with the rule it asked for, in the
+                    // same change. with the target gate off there is nothing
+                    // to grant, and the request is left to an operator.
+                    let gated = workspace
+                        .tasks
+                        .get(&waiting.task_id)
+                        .is_some_and(|task| task.target_gate);
+                    if waiting.target.is_none() || gated {
+                        let scope = waiting.target.is_some();
+                        if let Some(id) = workspace.decide_for_turbo(waiting.id) {
+                            if scope && workspace.apply_approved_scope(id).is_err() {
+                                return Err(ToolError::Denied(
+                                    "the approved scope could not be granted".into(),
+                                ));
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
                 let approval = workspace
                     .approvals
                     .get_mut(&id)

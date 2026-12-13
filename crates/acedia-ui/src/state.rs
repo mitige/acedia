@@ -334,6 +334,11 @@ pub enum UiOp {
         review: TaskReview,
         rule: ScopeRule,
     },
+    /// switches the turbo mode of a task on or off.
+    SetTurbo {
+        review: TaskReview,
+        turbo: bool,
+    },
     /// turns the target gate of a task on or off.
     SetTargetGate {
         review: TaskReview,
@@ -501,6 +506,10 @@ pub struct AppState {
     /// turning the target gate off can widen a task, so it waits for a
     /// second click.
     pub gate_confirm: bool,
+    /// turning turbo mode on lets a task act without an operator, so it
+    /// waits for a second click.
+    pub turbo_confirm: bool,
+
     pub(crate) nuclei_form: crate::forms::Form,
     /// the session switch of the background engine. it is never saved: a
     /// reopened desktop makes no model request until the operator runs it.
@@ -567,6 +576,7 @@ impl AppState {
         self.goal_form.close();
         self.scope_confirm = None;
         self.gate_confirm = false;
+        self.turbo_confirm = false;
         // Even switching back before the next poll must not revive a click.
         for op in &mut self.pending_ops {
             if matches!(
@@ -582,6 +592,7 @@ impl AppState {
                     | UiOp::Chat { .. }
                     | UiOp::RemoveScopeRule { .. }
                     | UiOp::SetTargetGate { .. }
+                    | UiOp::SetTurbo { .. }
                     | UiOp::SetBudget { .. }
                     | UiOp::ExportReport(_)
                     | UiOp::ExportFinding(_)
@@ -702,6 +713,7 @@ impl AppState {
             goal_form: Default::default(),
             scope_confirm: None,
             gate_confirm: false,
+            turbo_confirm: false,
             nuclei_form: Default::default(),
             engine_on: false,
             engine_note: None,

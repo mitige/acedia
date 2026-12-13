@@ -362,6 +362,45 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
                 },
             )
         };
+        // turning turbo mode off happens at once. turning it on lets the task
+        // act without an operator, so the first click only asks.
+        let turbo_toggle = if state.turbo_confirm {
+            row()
+                .gap(5.0)
+                .flex_wrap()
+                .child(action::<S>(
+                    chip("turbo-confirm", "turn it on", true, theme),
+                    move |s| {
+                        s.turbo_confirm = false;
+                        if let Some(review) = s.project.task_review(id) {
+                            s.pending_ops.push(UiOp::SetTurbo {
+                                review,
+                                turbo: true,
+                            });
+                        }
+                    },
+                ))
+                .child(action::<S>(
+                    chip("turbo-keep", "keep it off", false, theme),
+                    |s| s.turbo_confirm = false,
+                ))
+        } else if task.turbo {
+            action::<S>(
+                chip("turbo-off", "turn turbo off", false, theme),
+                move |s| {
+                    if let Some(review) = s.project.task_review(id) {
+                        s.pending_ops.push(UiOp::SetTurbo {
+                            review,
+                            turbo: false,
+                        });
+                    }
+                },
+            )
+        } else {
+            action::<S>(chip("turbo-on", "turn turbo on", false, theme), |s| {
+                s.turbo_confirm = true
+            })
+        };
         content = content
             .child(hairline(theme))
             .child(key_value(
@@ -381,6 +420,16 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
                 theme,
             ))
             .child(gate_toggle)
+            .child(key_value(
+                "turbo",
+                if task.turbo {
+                    "on. a request of this task is accepted without an operator, except one marked for an operator"
+                } else {
+                    "off. each request of this task waits for an operator"
+                },
+                theme,
+            ))
+            .child(turbo_toggle)
             .child(key_value(
                 "capture proxy",
                 state
