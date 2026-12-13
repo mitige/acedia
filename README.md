@@ -21,7 +21,7 @@ acedia began as a rust implementation of the ideas in [artex](<https://github.co
 
 choose acedia if you work on one machine and would rather not run a database server or a web panel to review a task. it also fits when someone sends you a findings archive and you want to check it before trusting it, or when you want a model pool that does not depend on another tool. choose artex if several people need the same web interface, if you need its authenticated api, or if you want to watch a session as it runs. acedia has none of these.
 
-**acedia is not a finished replacement.** its [inventory](<docs/feature-inventory.md>) tracks 142 areas of the reference application. when this release was verified, 6 were implemented, 99 were partly done and 37 were planned. the [list of unfinished behaviour](<docs/feature-inventory.md#unfinished-behavior>) is kept with the project.
+**acedia is not a finished replacement.** its [inventory](<docs/feature-inventory.md>) tracks 142 areas of the reference application. when this release was verified, 7 were implemented, 98 were partly done and 37 were planned. the [list of unfinished behaviour](<docs/feature-inventory.md#unfinished-behavior>) is kept with the project.
 
 ## install
 
@@ -46,6 +46,7 @@ the installer runs offline. on its first run it needs the locked nix and cargo d
 - **let it work.** **start** turns on an engine that advances every running task in the background. a planner opens directions and a worker carries out each one with real tools. you can pause, resume or cancel any direction, add a goal to a task that has settled, and reopen it. the engine runs only while you have it on. [details](<docs/installation.md#adding-a-direction-and-running-the-engine>)
 - **talk to the task.** the chat panel is a conversation with the main agent of the selected task. it answers from what the work recorded and can add, hold back or drop a direction when you ask. it cannot change the goals, widen the scope, contact a target or record a finding. [details](<docs/installation.md#writing-to-the-main-agent>)
 - **review.** requests from agents wait in the approvals panel. a receipt that failed after a tool ran is listed so you can see what changed before resuming. [details](<docs/installation.md#reviewing-operator-requests>)
+- **find assets.** the assets panel of the desktop has a search field, and `list_assets` accepts a `query` for the agent. an expression such as `domain=example.com and port>8000` narrows the assets of the task's company.
 - **export and verify.** `acedia task report <task-id>` writes markdown. `acedia-evidence-verify --require-bindings <archive>` checks a received findings archive without opening a workspace. the archives are plaintext, so read them before you share them.
 
 three rules hold throughout. a task needs your explicit authorization and a declared scope before anything runs, and a model response cannot grant either. deny rules win over allow rules. a finding counts as verified only when its quotes match the recorded response, not when a model says so. one person should write to a data directory at a time.

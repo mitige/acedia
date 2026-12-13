@@ -7,7 +7,7 @@ use acedia_core::{
     Workspace,
 };
 use acedia_runtime::TaskControl;
-use rune::{Key, KeyEvent};
+use rune::{Key, KeyEvent, TextEdit};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -499,6 +499,8 @@ pub struct AppState {
     pub selected_traffic: Option<Uuid>,
     /// the outcome of the last replay, shown in the traffic panel.
     pub traffic_notice: Option<String>,
+    /// the search expression of the assets panel.
+    pub asset_query: TextEdit,
     pub capture_enabled: bool,
     /// the loopback listener of the recording proxy, when it is running.
     pub capture_proxy: Option<std::net::SocketAddr>,
@@ -538,6 +540,8 @@ impl AppState {
         self.traffic = None;
         self.selected_traffic = None;
         self.traffic_notice = None;
+        // the search belongs to the company of the task it was written for.
+        self.asset_query.text.clear();
         // the intent and scope forms belong to the task they were opened for.
         self.intent_form.close();
         self.scope_form.close();
@@ -689,6 +693,7 @@ impl AppState {
             approval_error: None,
             selected_traffic: None,
             traffic_notice: None,
+            asset_query: TextEdit::default(),
             capture_enabled: false,
             capture_proxy: None,
             socks5_proxy: None,

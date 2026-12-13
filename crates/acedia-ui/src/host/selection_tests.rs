@@ -1129,6 +1129,63 @@ fn a_settled_task_shows_the_summary_and_the_lessons_of_its_closing_round() {
 }
 
 #[test]
+fn the_assets_panel_searches_with_an_expression_and_shows_a_broken_one() {
+    use acedia_core::model::{Asset, AssetKind};
+    let mut f = fixture(TaskPhase::Ready);
+    let company = f.app.workspace.read().tasks[&f.first].company_id;
+    {
+        let mut workspace = f.app.workspace.write();
+        let mut domain = Asset::new(company, AssetKind::Subdomain, "app.fixture.test", None);
+        domain.attributes.insert("port".into(), "8443".into());
+        workspace.insert_asset(domain);
+        workspace.insert_asset(Asset::new(company, AssetKind::Ip, "127.0.0.9", None));
+    }
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.click("ws-3");
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("app.fixture.test") && shown.contains("127.0.0.9"),
+        "{shown}"
+    );
+    assert!(f.shell.find("assets-search").is_some());
+    // the list is ordered by kind and value. an identifier is random, so its
+    // order in the map must never decide what is listed first.
+    let listed = shown.find("app.fixture.test").expect("the subdomain");
+    let address = shown.find("127.0.0.9").expect("the address");
+    assert!(listed < address, "{shown}");
+    // an expression narrows the list and counts what matches.
+    f.type_field("assets-search", "port>8000");
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("app.fixture.test"), "{shown}");
+    assert!(!shown.contains("127.0.0.9"), "{shown}");
+    assert!(shown.contains("1 of 1"), "{shown}");
+    // a bare word matches any text.
+    f.shell
+        .update(|desktop, _| desktop.ui.asset_query.text.clear());
+    f.type_field("assets-search", "127");
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("127.0.0.9") && !shown.contains("app.fixture.test"),
+        "{shown}"
+    );
+    // an expression that breaks a rule lists nothing and names the rule.
+    f.shell
+        .update(|desktop, _| desktop.ui.asset_query.text.clear());
+    f.type_field("assets-search", "port=open");
+    let shown = f.rendered().join("\n");
+    assert!(shown.contains("port needs a whole number"), "{shown}");
+    assert!(
+        !shown.contains("127.0.0.9") && !shown.contains("app.fixture.test"),
+        "{shown}"
+    );
+    // the search is not kept for another task.
+    f.click("ws-0");
+    f.click(&format!("task-{}", f.second));
+    assert!(f.shell.state.ui.asset_query.text.is_empty());
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

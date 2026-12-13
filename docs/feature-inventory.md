@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 6 are `implemented` (u055, u076, u083, u099, u123 and u126), 99 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 7 are `implemented` (u047, u055, u076, u083, u099, u123 and u126), 98 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ of 142 source-backed rows, 6 are `implemented` (u055, u076, u083, u099, u123 and
 | U044 | `agent/bbot_ingest*.go`, `agent/scan_ingest*.go` | `crates/acedia-agent/src/runtime/ingest.rs` | in_progress |
 | U045 | `db/schema.sql` | `crates/acedia-core/src/store.rs` | in_progress |
 | U046 | `db/assets.go`, `db/companies.go`, `db/company_scope.go`, `db/task_assets.go` | `crates/acedia-core/src/model.rs` | in_progress |
-| U047 | `db/asset_dsl.go` | `crates/acedia-core/src/store.rs` | in_progress |
+| U047 | `db/asset_dsl.go` | `crates/acedia-core/src/assets_query.rs` | implemented |
 | U048 | `db/asset_intercept*.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U049 | `db/exploration.go`, `db/exploration_sources.go` | `crates/acedia-core/src/model.rs` | in_progress |
 | U050 | `db/activity_outbox.go`, `server/broadcast.go` | `crates/acedia-core/src/store/activity.rs` | in_progress |

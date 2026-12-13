@@ -827,17 +827,53 @@ fn company_assets<'a>(
         .filter(move |asset| asset.company_id == task.company_id))
 }
 
+/// lists the assets of the task's company. `kind` filters by kind and `query`
+/// is an expression of the asset search language. an expression that breaks
+/// a rule is refused with its reason, and nothing is listed.
 pub(crate) fn list_assets(
     runtime: &ToolRuntime,
     ctx: &ToolContext,
     args: &Value,
 ) -> Result<HandlerOutput, ToolError> {
     let kind = text(args, "kind").map(str::to_lowercase);
+    let query = text(args, "query").unwrap_or_default();
     let max = limit(args, "limit", 100, 500);
     let workspace = runtime.workspace.read();
-    Ok(HandlerOutput::read(json!(company_assets(&workspace, ctx)?
-        .filter(|asset| kind.as_deref().is_none_or(|kind| kind_label(asset.kind) == kind))
-        .take(max)
+    let listed: Vec<acedia_core::Asset> = if query.trim().is_empty() {
+        company_assets(&workspace, ctx)?
+            .filter(|asset| {
+                kind.as_deref()
+                    .is_none_or(|kind| kind_label(asset.kind) == kind)
+            })
+            .take(max)
+            .cloned()
+            .collect()
+    } else {
+        // the kind is a separate filter: an expression cannot widen it.
+        let filter = match kind.as_deref() {
+            None => None,
+            Some("") => None,
+            Some(name) => {
+                Some(acedia_core::assets_query::kind_named(name).ok_or_else(|| {
+                    ToolError::InvalidInput(format!("unknown asset type {name:?}"))
+                })?)
+            }
+        };
+        let task = workspace
+            .tasks
+            .get(&ctx.task_id)
+            .ok_or_else(|| ToolError::NotAuthorized("unknown task".into()))?;
+        let (found, _) = acedia_core::assets_query::search(
+            &workspace,
+            acedia_core::assets_query::Scope::Company(task.company_id),
+            query,
+            filter,
+        )
+        .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+        found.into_iter().take(max).collect()
+    };
+    Ok(HandlerOutput::read(json!(listed
+        .iter()
         .map(|asset| json!({"id": asset.id, "type": kind_label(asset.kind), "value": asset.value, "parent_id": asset.parent_id, "attributes": asset.attributes}))
         .collect::<Vec<_>>())))
 }

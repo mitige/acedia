@@ -805,3 +805,111 @@ fn cli_shows_the_outcome_of_a_settled_task_with_its_lessons() {
         "{shown}"
     );
 }
+
+#[test]
+fn cli_searches_assets_with_an_expression() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let created = run(
+        &[
+            "task",
+            "new",
+            "--title",
+            "asset search fixture",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+        ],
+        true,
+    );
+    let task_id: acedia_core::Id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let task = task_id.to_string();
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(home, transport).unwrap();
+        let company = app.workspace.read().tasks[&task_id].company_id;
+        let mut workspace = app.workspace.write();
+        let mut domain = acedia_core::model::Asset::new(
+            company,
+            acedia_core::AssetKind::Subdomain,
+            "app.fixture.test",
+            None,
+        );
+        domain.attributes.insert("port".into(), "8443".into());
+        workspace.insert_asset(domain);
+        workspace.insert_asset(acedia_core::model::Asset::new(
+            company,
+            acedia_core::AssetKind::Ip,
+            "127.0.0.9",
+            None,
+        ));
+        drop(workspace);
+        app.save("operator", "fixture").unwrap();
+    }
+    // an expression narrows the assets of the task's company.
+    let out = run(&["assets", "search", "port>8000", "--task", &task], true);
+    assert_eq!(out, "subdomain\tapp.fixture.test\tport=8443\n");
+    let out = run(&["assets", "search", "127 or port", "--task", &task], true);
+    // a bare word searches the values: both addresses carry it. the word
+    // "port" matches no value, because an attribute's name is not its text.
+    assert_eq!(out, "ip\t127.0.0.1\t\nip\t127.0.0.9\t\n");
+    // the kind is a separate filter.
+    let out = run(
+        &[
+            "assets",
+            "search",
+            "fixture or 127",
+            "--task",
+            &task,
+            "--kind",
+            "ip",
+        ],
+        true,
+    );
+    // the allow rule of the task added an address asset of its own.
+    assert_eq!(out, "ip\t127.0.0.1\t\nip\t127.0.0.9\t\n");
+    // an expression that breaks a rule is refused with its reason.
+    let refused = std::process::Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .arg("--home")
+        .arg(home)
+        .args(["assets", "search", "domain=app and", "--task", &task])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("incomplete"));
+    let refused = std::process::Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .arg("--home")
+        .arg(home)
+        .args([
+            "assets", "search", "port", "--task", &task, "--kind", "server",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("unknown asset type"));
+}

@@ -841,6 +841,36 @@ impl AppRuntime {
         self.workspace.read().tasks.get(&task_id).cloned()
     }
 
+    /// searches the assets of a task's company with an expression of the
+    /// asset search language. the kind filters separately. an expression that
+    /// breaks a rule is refused with its reason.
+    pub fn search_assets(
+        &self,
+        task_id: Id,
+        expression: &str,
+        kind: Option<&str>,
+    ) -> Result<(Vec<acedia_core::Asset>, usize), RuntimeError> {
+        let filter = match kind {
+            None | Some("") => None,
+            Some(name) => Some(
+                acedia_core::assets_query::kind_named(name)
+                    .ok_or_else(|| RuntimeError::Message(format!("unknown asset type {name:?}")))?,
+            ),
+        };
+        let workspace = self.workspace.read();
+        let task = workspace
+            .tasks
+            .get(&task_id)
+            .ok_or_else(|| RuntimeError::Message("unknown task".into()))?;
+        acedia_core::assets_query::search(
+            &workspace,
+            acedia_core::assets_query::Scope::Company(task.company_id),
+            expression,
+            filter,
+        )
+        .map_err(|error| RuntimeError::Message(error.to_string()))
+    }
+
     /// the newest outcome a task settled with, when it settled.
     pub fn outcome(&self, task_id: Id) -> Option<acedia_core::TaskOutcome> {
         self.workspace.read().latest_outcome(task_id).cloned()

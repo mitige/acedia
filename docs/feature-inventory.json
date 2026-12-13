@@ -707,10 +707,22 @@
       "behavior": "Asset search DSL compiler.",
       "invariants": "`AND` binds tighter than `OR`, parentheses, comparisons, bare text and max expression/token limits; only known fields become SQL identifiers, values parameterized. `type` is separate.",
       "integrations": "Assets and task-assets pages, `list_assets`.",
-      "acedia": "crates/acedia-core/src/store.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "there is no asset search query language. assets are listed and filtered by kind and scope only"
+      "acedia": "crates/acedia-core/src/assets_query.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_core::assets_query::tests::an_expression_compares_fields_with_each_operator",
+        "acedia_core::assets_query::tests::and_binds_tighter_than_or_and_parentheses_group",
+        "acedia_core::assets_query::tests::an_exclusion_keeps_the_assets_without_the_field",
+        "acedia_core::assets_query::tests::an_exclusion_on_the_company_or_the_task_removes_exactly_those",
+        "acedia_core::assets_query::tests::no_expression_escapes_the_scope",
+        "acedia_core::assets_query::tests::a_result_is_bounded_and_reports_its_total",
+        "acedia_core::assets_query::tests::an_expression_that_breaks_a_rule_is_refused_with_its_reason",
+        "acedia_agent::runtime::tests::list_assets_searches_with_an_expression_of_the_asset_language",
+        "cli_searches_assets_with_an_expression",
+        "acedia_ui::host::selection_tests::the_assets_panel_searches_with_an_expression_and_shows_a_broken_one"
+      ],
+      "remaining": null,
+      "note": "acedia keeps assets in the workspace, so an expression is evaluated against each asset instead of being compiled to sql. no expression can name a column or a table: only a known field is compared. the fields are the values and the attributes that acedia records"
     },
     {
       "id": "U048",

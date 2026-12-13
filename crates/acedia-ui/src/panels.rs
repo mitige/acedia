@@ -1608,21 +1608,65 @@ fn assets<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
     if state.scope_form.form.open {
         content = content.child(forms::scope_form::<S>(state, theme));
     }
-    let mut visible: Vec<_> = state
+    // the search expression narrows the assets of the selected task's company.
+    // an expression that breaks a rule is shown with its reason and lists
+    // nothing.
+    let expression = state.asset_query.text.trim().to_owned();
+    let mut refused: Option<String> = None;
+    let mut matches = None;
+    let mut visible: Vec<acedia_core::Asset> = state
         .project
         .assets
         .values()
         .filter(|asset| Some(asset.company_id) == company)
+        .cloned()
         .collect();
-    visible.sort_by_key(|asset| (asset.kind, asset.value.as_str()));
-    for asset in &visible {
+    // the list is ordered by kind and value. an identifier is random, so the
+    // order of the map must never decide what the operator sees first.
+    visible.sort_by(|left, right| (&left.kind, &left.value).cmp(&(&right.kind, &right.value)));
+    if let Some(company) = company.filter(|_| !expression.is_empty()) {
+        match acedia_core::assets_query::search(
+            &state.project,
+            acedia_core::assets_query::Scope::Company(company),
+            &expression,
+            None,
+        ) {
+            Ok((found, total)) => {
+                matches = Some(total);
+                visible = found;
+            }
+            Err(error) => {
+                refused = Some(error.to_string());
+                visible.clear();
+            }
+        }
+    }
+    content = content.child(forms::field::<S>(
+        "assets-search",
+        "search assets",
+        "domain=example.com and port>8000",
+        &state.asset_query,
+        true,
+        theme,
+        |state| &mut state.asset_query,
+    ));
+    if let Some(reason) = refused.as_deref() {
+        content = content.child(body_text(reason, theme));
+    } else if let Some(total) = matches {
+        content = content.child(key_value(
+            "matches",
+            &format!("{} of {total}", visible.len()),
+            theme,
+        ));
+    }
+    for asset in visible.iter().take(200) {
         content = content.child(key_value(
             &format!("{:?}", asset.kind).to_lowercase().replace('_', " "),
             asset_label(&asset.value),
             theme,
         ));
     }
-    if visible.is_empty() {
+    if visible.is_empty() && refused.is_none() {
         content = content.child(no_data("assets are deduplicated by company, type and normalized value. agents submit observations instead of choosing identity keys.", theme));
     }
     content = content.child(hairline(theme)).child(key_value(

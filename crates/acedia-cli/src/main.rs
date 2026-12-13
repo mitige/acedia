@@ -47,6 +47,8 @@ enum Command {
     Capture(CaptureCommand),
     #[command(subcommand, about = "list recorded traffic")]
     Traffic(TrafficCommand),
+    #[command(subcommand, about = "search the assets of a task")]
+    Assets(AssetsCommand),
     #[command(subcommand, about = "manage the rewrite rules of the recording proxy")]
     Rewrite(RewriteCommand),
     #[command(
@@ -99,6 +101,20 @@ enum RewriteCommand {
     Remove { id: u64 },
     #[command(about = "remove every rule")]
     Clear,
+}
+
+#[derive(Subcommand, Clone)]
+enum AssetsCommand {
+    #[command(about = "search the assets of a task's company with an expression")]
+    Search {
+        /// field=value contains, field==value is exact, field!=value excludes, port>8000 compares a number,
+        /// a bare word matches any text. and binds tighter than or, and parentheses group.
+        expression: String,
+        #[arg(long)]
+        task: Id,
+        #[arg(long)]
+        kind: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Clone)]
@@ -556,6 +572,33 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
 
 fn print_event(event: &acedia_agent::EngineEvent) {
     println!("{}", format!("{event:?}").to_lowercase());
+}
+
+fn run_assets(runtime: AppRuntime, command: AssetsCommand) -> Result<()> {
+    let AssetsCommand::Search {
+        expression,
+        task,
+        kind,
+    } = command;
+    let (found, total) = runtime.search_assets(task, &expression, kind.as_deref())?;
+    for asset in &found {
+        let attributes = asset
+            .attributes
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "{}\t{}\t{}",
+            format!("{:?}", asset.kind).to_lowercase(),
+            asset.value,
+            attributes
+        );
+    }
+    if total > found.len() {
+        println!("{} of {total} shown", found.len());
+    }
+    Ok(())
 }
 
 fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
@@ -1313,6 +1356,7 @@ fn main() -> Result<std::process::ExitCode> {
         Command::Task(command) => run_task(open_runtime(&cli)?, command)?,
         Command::Capture(command) => run_capture(open_runtime(&cli)?, command)?,
         Command::Traffic(command) => run_traffic(open_runtime(&cli)?, command)?,
+        Command::Assets(command) => run_assets(open_runtime(&cli)?, command)?,
         Command::Rewrite(command) => run_rewrite(open_runtime(&cli)?, command)?,
         Command::Settings(command) => run_settings(open_runtime(&cli)?, command)?,
         Command::Activity {

@@ -2284,3 +2284,87 @@ async fn a_closing_note_is_written_only_in_a_closing_round_and_within_its_bounds
         "the work and what it found"
     );
 }
+
+#[tokio::test]
+async fn list_assets_searches_with_an_expression_of_the_asset_language() {
+    use acedia_core::model::{Asset, AssetKind};
+    let fixture = Fixture::new();
+    let company = fixture.workspace.read().tasks[&fixture.task_id].company_id;
+    {
+        let mut workspace = fixture.workspace.write();
+        let mut domain = Asset::new(company, AssetKind::Subdomain, "app.laboratory.test", None);
+        domain.attributes.insert("port".into(), "8443".into());
+        domain
+            .attributes
+            .insert("title".into(), "Laboratory Console".into());
+        workspace.insert_asset(domain);
+        workspace.insert_asset(Asset::new(company, AssetKind::Ip, "127.0.0.1", None));
+        let mut endpoint = Asset::new(
+            company,
+            AssetKind::Endpoint,
+            "https://app.laboratory.test/login",
+            None,
+        );
+        endpoint
+            .attributes
+            .insert("technologies".into(), "React, Nginx".into());
+        workspace.insert_asset(endpoint);
+        // an asset of another company is never listed.
+        let elsewhere = workspace.add_company("elsewhere", vec![]);
+        workspace.insert_asset(Asset::new(elsewhere, AssetKind::Ip, "10.0.0.1", None));
+    }
+    macro_rules! list {
+        ($arguments:expr) => {
+            fixture
+                .call(&fixture.worker(), "list_assets", $arguments)
+                .await
+        };
+    }
+    let values = |result: &super::ToolResult| -> Vec<String> {
+        serde_json::from_str::<Vec<serde_json::Value>>(&result.output)
+            .unwrap()
+            .into_iter()
+            .map(|row| row["value"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    // without an expression every asset of the company is listed: the three
+    // added here and the root domain the fixture started with. the asset of
+    // the other company is never listed.
+    let every = list!(json!({}));
+    assert!(every.ok);
+    assert_eq!(values(&every).len(), 4);
+    assert!(!values(&every).iter().any(|value| value == "10.0.0.1"));
+    // an expression narrows the list.
+    let found = list!(json!({"query": "port>8000"}));
+    assert!(found.ok, "{}", found.output);
+    assert_eq!(values(&found), ["app.laboratory.test"]);
+    let found = list!(json!({"query": "tech=nginx or ip=127.0"}));
+    assert_eq!(
+        values(&found),
+        ["127.0.0.1", "https://app.laboratory.test/login"]
+    );
+    // the kind is a separate filter: the expression cannot widen it.
+    let found = list!(json!({"query": "laboratory or 127", "kind": "ip"}));
+    assert_eq!(values(&found), ["127.0.0.1"]);
+    let found = list!(json!({"query": "laboratory or 127", "kind": "subdomain"}));
+    assert_eq!(values(&found), ["app.laboratory.test"]);
+    let found = list!(json!({"query": "port>1", "kind": "endpoint"}));
+    assert_eq!(values(&found), Vec::<String>::new());
+    // a rule that is broken names the rule.
+    let refused = list!(json!({"query": "port=open"}));
+    assert!(
+        !refused.ok && refused.output.contains("port needs a whole number"),
+        "{}",
+        refused.output
+    );
+    let refused = list!(json!({"query": "domain=app and"}));
+    assert!(refused.output.contains("incomplete"), "{}", refused.output);
+    let refused = list!(json!({"query": "laboratory", "kind": "server"}));
+    assert!(
+        refused.output.contains("unknown asset type"),
+        "{}",
+        refused.output
+    );
+    // the worker could not have used another path: the tool reads only.
+    assert!(!found.changed);
+}

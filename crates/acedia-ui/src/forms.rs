@@ -68,6 +68,8 @@ impl AppState {
             || self.goal_form.form.editing()
             || self.chat_form.editing()
             || self.nuclei_form.editing()
+            // letters typed into the asset search are text, not shortcuts.
+            || self.asset_query.focused
     }
 
     /// escape closes every open form and forgets what they queued.
@@ -388,7 +390,7 @@ impl AppState {
 }
 
 /// one labelled text field bound to a form slot.
-fn field<S: UiHostState>(
+pub(crate) fn field<S: UiHostState>(
     key: &'static str,
     label: &'static str,
     hint: &'static str,

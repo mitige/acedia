@@ -102,8 +102,12 @@ pub fn parameters(name: &str) -> Value {
             "limit": number("maximum findings, default 50"),
         })),
         "list_planning_continuations" => object(json!({}), &[]),
-        "list_assets" | "list_untested_assets" => optional(json!({
-            "kind": choice(&["root_domain", "subdomain", "ip", "service", "app", "endpoint"], "asset type filter"),
+        "list_untested_assets" => optional(json!({
+            "limit": number("maximum assets"),
+        })),
+        "list_assets" => optional(json!({
+            "kind": choice(&["root_domain", "subdomain", "ip", "service", "app", "endpoint"], "asset type filter. an expression cannot widen it"),
+            "query": text("an asset search expression: field=value contains, field==value is exact, field!=value excludes and keeps assets without the field, port>8000 compares a number, a bare word matches any text. and binds tighter than or, and parentheses group"),
             "limit": number("maximum assets"),
         })),
         "get_worker_trace" => optional(json!({

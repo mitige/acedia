@@ -90,6 +90,31 @@ to coordinate with other workers, `task_brief` returns one bounded summary of th
 
 both answers can carry text that came from a target, so both are framed as data for the model. acedia has no host mutation leases and no capability nodes, so the brief lists neither. the inventory follows each of those as its own area.
 
+### searching assets
+
+the assets panel has a **search assets** field. it narrows the assets of the company of the selected task as you type. an agent searches the same way with the `query` argument of `list_assets`, and the command line has its own command:
+
+```sh
+acedia --home /path/to/copy assets search 'domain=example.com and port>8000' --task "$task_id"
+acedia --home /path/to/copy assets search 'tech=nginx or ip=127.0' --task "$task_id" --kind ip
+```
+
+an expression compares a field with a value:
+
+- `field=value` matches when the field contains the value, without regard to case.
+- `field==value` matches an exact value.
+- `field!=value` keeps the assets whose field does not contain the value, and the assets that have no value for the field.
+- a field that holds a whole number, such as `port` or `status_code`, also compares with `>`, `>=`, `<` and `<=`.
+- a bare word matches the value of an asset or any of its attributes.
+
+`and` binds tighter than `or`, and parentheses group. the known fields are `domain`, `root_domain`, `ip`, `url`, `title`, `port`, `status_code`, `technologies`, `company_id`, `task_id` and the other names the reference application uses. a word such as `hostname=mail` that is not a known field is searched as plain text.
+
+the kind of an asset is not a field. it is a separate filter with `--kind` or the `kind` argument, so an expression cannot widen it. the company of the task is applied outside the expression in the same way: an `or` expression cannot reach the assets of another company.
+
+an expression is refused with its reason when it is incomplete, when a parenthesis is missing, when a number field is given something else, when a field is compared with an operator it does not allow, or when it is longer than 4096 characters or nested deeper than 32 parentheses. nothing is listed then.
+
+acedia keeps assets in the workspace, so an expression is evaluated against each asset. the reference application compiles the same expression to a database query. no expression can name a column or a table in either.
+
 ## writing to the main agent
 
 the **chat** panel of a live task holds the conversation between you and the main agent of the selected task. choose **write**, type a message and **send** it. sending turns the engine on when it is off, because the answer is produced on the engine's thread: the interface keeps responding while the model works. the message and its answer are stored with the task and survive a restart. the last 200 messages of a task are kept.

@@ -1,8 +1,25 @@
-# checkpoint: the lessons of a closing round
+# checkpoint: searching assets with an expression
 
-the working tree is based on `33e9638`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `21f93ec`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## searching assets with an expression
+
+**assets could be filtered only by kind and scope.** the reference application has a small search language for them, and an operator or an agent can write `domain=example.com and port>8000`. the same language now runs in acedia, in a new [module](<../crates/acedia-core/src/assets_query.rs>).
+
+- **the grammar is the reference's.** `field=value` matches when the field contains the value. `field==value` is exact. `field!=value` excludes the value and keeps the assets that have none. a field that holds a whole number also compares with `>`, `>=`, `<` and `<=`. a bare word matches any text of the asset. `and` binds tighter than `or`, and parentheses group. an expression may be 4096 characters long and 32 parentheses deep.
+- **what differs.** the reference compiles an expression to a database query. acedia keeps assets in the workspace, so it evaluates the expression against each asset. nothing is weaker for it: only a known field is compared, so no expression can name a column or a table in either application. the fields are the values and attributes that acedia records.
+- **two filters sit outside the expression.** the kind of an asset and the company of the task. an `or` expression whose first branch matches every asset cannot reach the assets of another company, or widen the kind. this is the rule the reference tests in three files of its own, and [tests](<../crates/acedia-core/src/assets_query.rs>) in acedia cover it too.
+- **where to reach it.** the assets panel of the desktop has a **search assets** field. the agent passes a `query` to `list_assets`. `acedia assets search` does the same. an expression that breaks a rule lists nothing and names the rule.
+
+**the gate caught a regression in the desktop.** rewriting the assets panel dropped the line that ordered the list. the identifiers of the demo assets are made anew at each launch, so the list followed the order of a map and the same build drew two different scenes. the order by kind and value is restored, and the desktop test now asserts it.
+
+**what was observed.** [seven tests](<../crates/acedia-core/src/assets_query.rs>) cover each operator, the precedence of `and` over `or`, both exclusion rules, the scope, the bound on a result and every refusal. [a tool test](<../crates/acedia-agent/src/runtime/tests.rs>), [a command line test](<../crates/acedia-cli/tests/desk.rs>) and [a desktop test](<../crates/acedia-ui/src/host/selection_tests.rs>) each searched a small set of assets and saw a broken expression refused. while the field has focus, letters are text: the shortcuts of the panels do not fire.
+
+several expectations in the first version of the tests were wrong, and the reference settled each. two bare words with no operator between them are an error. an exclusion keeps every asset that has no value for the field. a field with an operator and no value is searched as plain text. thirty-two nested parentheses pass and the thirty-third is refused.
+
+the inventory now counts 7 implemented rows, 98 in progress and 37 planned. [u047](<feature-inventory.md>) is the seventh.
 
 ## the lessons of a closing round
 
@@ -314,7 +331,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 454 tests passed with no failures or ignores: 84 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 81 agent, 72 runtime, 79 ui, 12 cli integration and 19 verifier tests. all 447 from the previous checkpoint still passed, with seven additions and one rewritten to state a changed rule. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 464 tests passed with no failures or ignores: 91 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 82 agent, 72 runtime, 80 ui, 13 cli integration and 19 verifier tests. all 454 from the previous checkpoint still passed, with ten additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -354,7 +371,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 521 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 554 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 531 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 564 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -378,7 +395,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the models and profile scenes changed because both show the tools panel, which lists the new tool. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `eceb356dac42f845f97f5b1a8e4da6f15dd03dfe36219481b2db7a2faa8b962e`. the llm and verifier hashes did not change. the installer repeated the same 454 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the assets scene changed because the panel has a search field. the first run of the gate refused it, because the list of assets was drawn in a different order from one launch to the next. that was a regression in the panel and not a stale picture. it is fixed, and six launches of one build now draw the same scene. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `6c712ffc6f26b9c838d50fb71a0b8aa035a216af7ed9892c148047a6537255b8`. the llm and verifier hashes did not change. the installer repeated the same 464 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the lessons of a closing round
+
+the earlier verification compared the same twelve rune scenes. the models and profile scenes had changed because both show the tools panel, which lists the closing tool. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `eceb356dac42f845f97f5b1a8e4da6f15dd03dfe36219481b2db7a2faa8b962e`. the installer repeated 454 tests before copying binaries.
 
 ## previous installation: a scan with the real nuclei engine
 
