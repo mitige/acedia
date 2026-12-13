@@ -187,6 +187,7 @@ pub struct ModelView {
     pub priority: i32,
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u32>,
+    pub reasoning_effort: Option<acedia_llm::ReasoningEffort>,
     /// how many calls to this profile were measured, and the mean size of
     /// one call in bytes.
     pub context_calls: u64,
@@ -793,6 +794,7 @@ impl AppState {
                 priority: 5,
                 context_window: Some(128_000),
                 max_output_tokens: Some(16_384),
+                reasoning_effort: Some(acedia_llm::ReasoningEffort::High),
                 context_calls: 2,
                 context_bytes: 9_100,
                 cache_read_percent: 40,
@@ -809,6 +811,7 @@ impl AppState {
                 priority: 0,
                 context_window: None,
                 max_output_tokens: None,
+                reasoning_effort: None,
                 context_calls: 0,
                 context_bytes: 0,
                 cache_read_percent: 0,

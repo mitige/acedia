@@ -6,7 +6,7 @@ use acedia_core::ScopeRule;
 use acedia_core::{Database, Id};
 use acedia_llm::{
     CompletionRequest, EnvironmentCredentials, HttpTransport, Message, Pool, Profile, ProviderKind,
-    SecretRef,
+    ReasoningEffort, SecretRef,
 };
 use acedia_runtime::{AppRuntime, HarExportOptions, HarImportOptions, TaskControl};
 use anyhow::{Context, Result, bail};
@@ -232,6 +232,9 @@ enum LlmCommand {
         /// maximum output tokens per completion reply
         #[arg(long, alias = "output-tokens")]
         max_output_tokens: Option<u32>,
+        /// reasoning effort (low, medium, high, extra-high, max)
+        #[arg(long, alias = "reasoning-effort")]
+        effort: Option<ReasoningEffort>,
     },
     #[command(about = "show what each model call sent, by size only")]
     Context {
@@ -246,6 +249,9 @@ enum LlmCommand {
         id: Option<String>,
         #[arg(long, default_value = "reply with ok")]
         prompt: String,
+        /// override reasoning effort for this test call (low, medium, high, extra-high, max)
+        #[arg(long, alias = "reasoning-effort")]
+        effort: Option<ReasoningEffort>,
     },
 }
 
@@ -603,8 +609,11 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
                     (None, Some(out)) => format!("unknown/{out}"),
                     (None, None) => "unknown".to_owned(),
                 };
+                let effort = profile
+                    .reasoning_effort
+                    .map_or("default", ReasoningEffort::label);
                 println!(
-                    "{}\t{}\t{}\t{}\t{}\t{window}\t{credential}",
+                    "{}\t{}\t{}\t{}\t{}\t{window}\t{credential}\t{effort}",
                     profile.id,
                     profile.provider.label(),
                     profile.model,
@@ -627,6 +636,7 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
             priority,
             context_window,
             max_output_tokens,
+            effort,
         } => {
             if id.trim().is_empty() || model.trim().is_empty() {
                 bail!("profile id and model must not be empty");
@@ -690,6 +700,7 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
                 priority,
                 context_window,
                 max_output_tokens,
+                reasoning_effort: effort,
             };
             save_profile(&database, &profile)?;
             println!("saved llm profile {}", profile.id);
@@ -724,7 +735,7 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
             database.put_json("settings", "default_profile", &serde_json::json!(id))?;
             println!("default llm profile {id}");
         }
-        LlmCommand::Test { id, prompt } => {
+        LlmCommand::Test { id, prompt, effort } => {
             let id = match id {
                 Some(id) => id,
                 None => database
@@ -736,7 +747,8 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
                 .get_json("llm_profiles", &id)?
                 .ok_or_else(|| anyhow::anyhow!("unknown llm profile {id}"))?;
             let profile: Profile = serde_json::from_value(document)?;
-            let request = CompletionRequest::text(vec![Message::user(prompt)]);
+            let mut request = CompletionRequest::text(vec![Message::user(prompt)]);
+            request.reasoning_effort = effort;
             let home = data_home(&cli);
             let resolver: Arc<dyn acedia_llm::CredentialResolver> =
                 match open_vault_secrets(&home, &database, false)? {

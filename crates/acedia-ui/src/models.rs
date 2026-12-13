@@ -3,7 +3,7 @@
 use crate::state::{AppState, ModelView, UiOp};
 use crate::tokens::{FONT_LABEL, FONT_MONO, Theme};
 use crate::view::{UiHostState, action, body_text, chip, hairline, queued_chip};
-use acedia_llm::{Profile, ProviderKind};
+use acedia_llm::{Profile, ProviderKind, ReasoningEffort};
 use acedia_runtime::{AppRuntime, profiles::desktop_profile_with_secret};
 use rune::{El, TextEdit, col, row, text, text_input};
 
@@ -22,6 +22,7 @@ fn remaining(milliseconds: i64) -> String {
 pub(crate) struct ProfileForm {
     pub open: bool,
     provider: Option<ProviderKind>,
+    effort: Option<ReasoningEffort>,
     /// id, model, base url, api key / ref, priority, input context window, max output tokens.
     fields: [TextEdit; 7],
     pending: Option<(Profile, Option<String>)>,
@@ -57,6 +58,7 @@ impl ProfileForm {
         self.start();
         self.editing = Some(profile.clone());
         self.provider = Some(profile.provider);
+        self.effort = profile.reasoning_effort;
         self.fields[0].text = profile.id.clone();
         self.fields[1].text = profile.model.clone();
         self.fields[2].text = profile.base_url.clone();
@@ -150,6 +152,7 @@ impl ProfileForm {
         {
             return Err("output token limit cannot exceed the input context window");
         }
+        profile.reasoning_effort = self.effort;
         Ok((profile, secret))
     }
 }
@@ -174,6 +177,7 @@ impl AppState {
                     priority: profile.priority,
                     context_window: profile.context_window,
                     max_output_tokens: profile.max_output_tokens,
+                    reasoning_effort: profile.reasoning_effort,
                     context_calls: 0,
                     context_bytes: 0,
                     cache_read_percent: 0,
@@ -474,6 +478,44 @@ pub(crate) fn controls<S: UiHostState>(state: &AppState, theme: Theme) -> El {
                     .grow(1.0)
                     .min_w(0.0),
                 ),
+        );
+        let mut efforts = row().w_full().gap(5.0).flex_wrap().child(action::<S>(
+            chip(
+                "profile-effort-default",
+                "default",
+                form.effort.is_none(),
+                theme,
+            ),
+            |state| {
+                state.profile_form.effort = None;
+                state.profile_form.notice = None;
+            },
+        ));
+        for (key, effort) in [
+            ("profile-effort-low", ReasoningEffort::Low),
+            ("profile-effort-medium", ReasoningEffort::Medium),
+            ("profile-effort-high", ReasoningEffort::High),
+            ("profile-effort-extra-high", ReasoningEffort::ExtraHigh),
+            ("profile-effort-max", ReasoningEffort::Max),
+        ] {
+            efforts = efforts.child(action::<S>(
+                chip(key, effort.label(), form.effort == Some(effort), theme),
+                move |state| {
+                    state.profile_form.effort = Some(effort);
+                    state.profile_form.notice = None;
+                },
+            ));
+        }
+        content = content.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text("effort (optional)")
+                        .font(FONT_LABEL)
+                        .color(theme.secondary),
+                )
+                .child(efforts),
         );
         content = content
             .child(body_text(

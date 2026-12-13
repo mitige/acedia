@@ -1601,28 +1601,33 @@ fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() 
     let home = root.path().join("home");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let seen_tx = std::sync::Arc::clone(&seen);
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = vec![0u8; 8192];
-        let n = stream.read(&mut buf).unwrap();
-        *seen_tx.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
-        let body = serde_json::json!({
-            "id": "resp-vault",
-            "model": "glm-5.4",
-            "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok-from-vault"}]}],
-            "usage": {"input_tokens": 9, "output_tokens": 3}
-        })
-        .to_string();
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(resp.as_bytes()).unwrap();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            seen_tx
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let body = serde_json::json!({
+                "id": "resp-vault",
+                "model": "glm-5.4",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok-from-vault"}]}],
+                "usage": {"input_tokens": 9, "output_tokens": 3}
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        }
     });
 
-    // add profile using normal API key via stdin + input/output token limits (no env var needed).
+    // add profile using normal API key via stdin + input/output token limits + effort.
     let mut child = Command::new(env!("CARGO_BIN_EXE_acedia"))
         .env("ACEDIA_HOME", &home)
         .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
@@ -1643,6 +1648,8 @@ fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() 
             "128000",
             "--output-tokens",
             "16384",
+            "--effort",
+            "extra-high",
             "--api-key-stdin",
         ])
         .stdin(Stdio::piped())
@@ -1664,7 +1671,7 @@ fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() 
         String::from_utf8_lossy(&add_out.stderr)
     );
 
-    // list masks the vault key and shows input/output token limits.
+    // list masks the vault key and shows input/output token limits and effort.
     let list_out = Command::new(env!("CARGO_BIN_EXE_acedia"))
         .env("ACEDIA_HOME", &home)
         .args(["--home", &home.to_string_lossy(), "llm", "list"])
@@ -1672,7 +1679,10 @@ fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() 
         .unwrap();
     let list_text = String::from_utf8(list_out.stdout).unwrap();
     assert!(list_out.status.success());
-    assert!(list_text.contains("128000/16384\tvault"), "{list_text}");
+    assert!(
+        list_text.contains("128000/16384\tvault\textra-high"),
+        "{list_text}"
+    );
     assert!(!list_text.contains("sk-vault-live-test-key-42"));
 
     // raw key is not present in llm_profiles JSON.
@@ -1686,7 +1696,7 @@ fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() 
     assert!(stored.contains("profile.vanta-test"), "{stored}");
     drop(db);
 
-    // llm test resolves the vault-sealed key automatically and sends max_output_tokens=16384.
+    // llm test resolves the vault-sealed key, sends max_output_tokens=16384 and effort=xhigh.
     let test_out = Command::new(env!("CARGO_BIN_EXE_acedia"))
         .env("ACEDIA_HOME", &home)
         .args([
@@ -1704,15 +1714,51 @@ fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() 
     let test_stderr = String::from_utf8(test_out.stderr).unwrap();
     assert!(test_out.status.success(), "{test_stdout} {test_stderr}");
     assert!(test_stdout.contains("ok-from-vault"), "{test_stdout}");
+
+    // per-call --effort max overrides profile effort on the wire.
+    let test_override = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .env("ACEDIA_HOME", &home)
+        .args([
+            "--home",
+            &home.to_string_lossy(),
+            "llm",
+            "test",
+            "vanta-test",
+            "--prompt",
+            "reply with ok",
+            "--effort",
+            "max",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        test_override.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&test_override.stdout),
+        String::from_utf8_lossy(&test_override.stderr)
+    );
     server.join().unwrap();
 
-    let wire = seen.lock().unwrap().clone();
+    let wires = seen.lock().unwrap().clone();
+    assert_eq!(wires.len(), 2);
+    for wire in &wires {
+        assert!(
+            wire.contains("authorization: Bearer sk-vault-live-test-key-42")
+                || wire.contains("Authorization: Bearer sk-vault-live-test-key-42"),
+            "{wire}"
+        );
+        assert!(wire.contains("\"max_output_tokens\":16384"), "{wire}");
+    }
     assert!(
-        wire.contains("authorization: Bearer sk-vault-live-test-key-42")
-            || wire.contains("Authorization: Bearer sk-vault-live-test-key-42"),
-        "{wire}"
+        wires[0].contains("\"reasoning\":{\"effort\":\"xhigh\"}"),
+        "{}",
+        wires[0]
     );
-    assert!(wire.contains("\"max_output_tokens\":16384"), "{wire}");
+    assert!(
+        wires[1].contains("\"reasoning\":{\"effort\":\"max\"}"),
+        "{}",
+        wires[1]
+    );
 }
 
 #[test]

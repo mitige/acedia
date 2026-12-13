@@ -487,6 +487,7 @@ mod tests {
         let mut sized = vault_profile.clone();
         sized.context_window = Some(128_000);
         sized.max_output_tokens = Some(16_384);
+        sized.reasoning_effort = Some(acedia_llm::ReasoningEffort::ExtraHigh);
         app.add_desktop_profile_with_key(sized.clone(), secret.as_deref())
             .unwrap();
         let stored_json = app
@@ -497,6 +498,18 @@ mod tests {
             .to_string();
         assert!(!stored_json.contains("sk-fixture-normal-key-1234"));
         assert!(stored_json.contains("profile.local"));
+        assert!(
+            stored_json.contains("\"reasoning_effort\":\"extra-high\""),
+            "{stored_json}"
+        );
+        // reopened runtime preserves reasoning_effort and vault resolution.
+        let reopened =
+            AppRuntime::open_with(home.path(), Arc::new(MockTransport::default())).unwrap();
+        assert_eq!(
+            reopened.pool().profiles()[0].reasoning_effort,
+            Some(acedia_llm::ReasoningEffort::ExtraHigh)
+        );
+        drop(reopened);
         let resolved = app
             .credentials_resolver()
             .resolve(sized.api_key_ref.as_ref().unwrap())

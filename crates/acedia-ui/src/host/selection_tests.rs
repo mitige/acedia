@@ -2784,6 +2784,7 @@ fn profile_api_key_is_masked_sealed_in_vault_and_supports_input_output_context()
     f.type_field("profile-key", "fixture-secret");
     f.type_field("profile-window", "128000");
     f.type_field("profile-output-tokens", "16384");
+    f.click("profile-effort-extra-high");
     // raw api key stays masked in rendered elements, debug output, and layout json.
     assert!(!format!("{:?}", f.shell.elements()).contains("fixture-secret"));
     assert!(!format!("{:?}", f.shell.state.ui).contains("fixture-secret"));
@@ -2811,6 +2812,10 @@ fn profile_api_key_is_masked_sealed_in_vault_and_supports_input_output_context()
     assert_eq!(saved.context_window, Some(128_000));
     assert_eq!(saved.max_output_tokens, Some(16_384));
     assert_eq!(
+        saved.reasoning_effort,
+        Some(acedia_llm::ReasoningEffort::ExtraHigh)
+    );
+    assert_eq!(
         saved.api_key_ref,
         Some(acedia_llm::SecretRef::Vault("profile.local".into()))
     );
@@ -2821,7 +2826,7 @@ fn profile_api_key_is_masked_sealed_in_vault_and_supports_input_output_context()
             .unwrap(),
         "fixture-secret"
     );
-    // rendered card shows both input and output context limits.
+    // rendered card shows input/output context limits and reasoning effort.
     let shown = f.rendered();
     assert!(
         shown
@@ -2829,11 +2834,22 @@ fn profile_api_key_is_masked_sealed_in_vault_and_supports_input_output_context()
             .any(|line| line.contains("128000 tokens (16384 out)")),
         "{shown:?}"
     );
-    // editing reloads input/output limits and refuses output > input or malformed env: ref.
+    assert!(shown.iter().any(|line| line == "extra-high"), "{shown:?}");
+    // editing reloads input/output limits + effort, lets the user change effort to max, and validates errors.
     f.click("ws-2");
     f.click("profile-edit-local");
     assert_eq!(f.shell.state.ui.profile_form.value(5), "128000");
     assert_eq!(f.shell.state.ui.profile_form.value(6), "16384");
+    f.click("profile-effort-max");
+    f.queue("profile-save");
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(3.0);
+    assert_eq!(
+        f.app.pool().profiles()[0].reasoning_effort,
+        Some(acedia_llm::ReasoningEffort::Max)
+    );
+    assert!(f.rendered().iter().any(|line| line == "max"));
+    f.click("profile-edit-local");
     f.shell
         .update(|desktop, _| desktop.ui.profile_form.clear(6));
     f.type_field("profile-output-tokens", "200000");

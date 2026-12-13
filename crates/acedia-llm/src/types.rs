@@ -33,6 +33,11 @@ pub struct Profile {
     /// overrides are capped to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+    /// reasoning effort requested from the provider when supported
+    /// (`low`, `medium`, `high`, `extra-high`, `max`). absent leaves the
+    /// provider default untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 fn default_timeout() -> u64 {
@@ -54,6 +59,7 @@ impl Profile {
             priority: 0,
             context_window: None,
             max_output_tokens: None,
+            reasoning_effort: None,
         }
     }
 
@@ -71,6 +77,7 @@ impl Profile {
             priority: 0,
             context_window: None,
             max_output_tokens: None,
+            reasoning_effort: None,
         }
     }
 
@@ -82,6 +89,15 @@ impl Profile {
             (None, Some(requested)) => requested.max(1),
             (None, None) => 4096,
         }
+    }
+
+    /// resolves the reasoning effort for one completion call, preferring an
+    /// explicit per-request override and falling back to this profile's default.
+    pub fn effective_reasoning_effort(
+        &self,
+        request_effort: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        request_effort.or(self.reasoning_effort)
     }
 
     pub fn lore() -> Self {
@@ -142,6 +158,76 @@ impl ProviderKind {
             Self::Ollama => "ollama",
             Self::BedrockGateway => "bedrock gateway",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+    #[serde(alias = "xhigh", alias = "extra_high")]
+    ExtraHigh,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub const ALL: [Self; 5] = [
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::ExtraHigh,
+        Self::Max,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::ExtraHigh => "extra-high",
+            Self::Max => "max",
+        }
+    }
+
+    /// provider wire identifier (`xhigh` for `extra-high`, matching OpenAI,
+    /// Anthropic `output_config.effort`, and Ollama `think` vocabularies).
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::ExtraHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, LlmError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "extra-high" | "extra_high" | "xhigh" => Ok(Self::ExtraHigh),
+            "max" => Ok(Self::Max),
+            other => Err(LlmError::Configuration(format!(
+                "unknown reasoning effort {other}; expected low, medium, high, extra-high, or max"
+            ))),
+        }
+    }
+}
+
+impl std::fmt::Display for ReasoningEffort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl std::str::FromStr for ReasoningEffort {
+    type Err = LlmError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
     }
 }
 
@@ -247,6 +333,8 @@ pub struct CompletionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<serde_json::Value>,
@@ -266,6 +354,7 @@ impl CompletionRequest {
             messages,
             tools: Vec::new(),
             max_tokens: None,
+            reasoning_effort: None,
             temperature: None,
             response_format: None,
             cache_affinity: None,

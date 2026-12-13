@@ -1650,6 +1650,13 @@ fn models<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                     theme,
                 ))
                 .child(key_value(
+                    "effort",
+                    model
+                        .reasoning_effort
+                        .map_or("default", acedia_llm::ReasoningEffort::label),
+                    theme,
+                ))
+                .child(key_value(
                     "input / output",
                     &format!("{} / {}", model.input_tokens, model.output_tokens),
                     theme,

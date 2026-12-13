@@ -2,7 +2,7 @@
 
 use acedia_llm::{
     CompletionRequest, EnvironmentCredentials, HttpTransport, Message, Pool, Profile, ProviderKind,
-    SecretRef,
+    ReasoningEffort, SecretRef,
 };
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -50,6 +50,9 @@ enum Command {
         /// the maximum output tokens per completion reply
         #[arg(long, alias = "output-tokens")]
         max_output_tokens: Option<u32>,
+        /// reasoning effort (low, medium, high, extra-high, max)
+        #[arg(long, alias = "reasoning-effort")]
+        effort: Option<ReasoningEffort>,
     },
     #[command(about = "send a direct completion through llm")]
     Complete {
@@ -57,6 +60,9 @@ enum Command {
         id: String,
         #[arg(long, default_value = "reply with ok")]
         prompt: String,
+        /// override reasoning effort for this completion (low, medium, high, extra-high, max)
+        #[arg(long, alias = "reasoning-effort")]
+        effort: Option<ReasoningEffort>,
     },
 }
 
@@ -135,8 +141,11 @@ async fn main() -> Result<()> {
                 } else {
                     "keyless"
                 };
+                let effort = profile
+                    .reasoning_effort
+                    .map_or("default", ReasoningEffort::label);
                 println!(
-                    "{}\t{}\t{}\t{}\t{credential}",
+                    "{}\t{}\t{}\t{}\t{credential}\t{effort}",
                     profile.id,
                     profile.provider.label(),
                     profile.model,
@@ -153,6 +162,7 @@ async fn main() -> Result<()> {
             priority,
             context_window,
             max_output_tokens,
+            effort,
         } => {
             if id.is_empty() || model.is_empty() {
                 bail!("profile id and model are required");
@@ -174,6 +184,7 @@ async fn main() -> Result<()> {
                 priority,
                 context_window,
                 max_output_tokens,
+                reasoning_effort: effort,
             };
             if let Some(index) = configuration
                 .profiles
@@ -187,7 +198,7 @@ async fn main() -> Result<()> {
             save(&path, &configuration)?;
             println!("saved {id}");
         }
-        Command::Complete { id, prompt } => {
+        Command::Complete { id, prompt, effort } => {
             let profile = configuration
                 .profiles
                 .iter()
@@ -207,12 +218,9 @@ async fn main() -> Result<()> {
                 role: "standalone".into(),
                 rotate: false,
             };
-            let completion = pool
-                .complete(
-                    &assignment,
-                    &CompletionRequest::text(vec![Message::user(prompt)]),
-                )
-                .await?;
+            let mut request = CompletionRequest::text(vec![Message::user(prompt)]);
+            request.reasoning_effort = effort;
+            let completion = pool.complete(&assignment, &request).await?;
             println!("{}", completion.content);
             println!(
                 "input {}\toutput {}",

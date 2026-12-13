@@ -1,8 +1,17 @@
-# checkpoint: input/output token limits and vault-sealed profile api keys
+# checkpoint: provider reasoning effort, token limits and vault-sealed api keys
 
-the working tree is based on `9802691`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `fb58c70`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## provider reasoning effort (`low`, `medium`, `high`, `extra-high`, `max`)
+
+**model profiles previously had no control over provider reasoning/thinking effort.** `ReasoningEffort` is now supported across `acedia-llm`, `acedia-runtime`, `acedia-ui` and `acedia-cli`, omitted on the wire when left at `default`.
+
+- **wire mapping and overrides.** [types.rs](<../crates/acedia-llm/src/types.rs>) adds `ReasoningEffort` (`low`, `medium`, `high`, `extra-high`, `max`, parsing `xhigh`/`extra_high` aliases) on both `Profile` and `CompletionRequest` with `effective_reasoning_effort` (per-request overrides profile). [transport.rs](<../crates/acedia-llm/src/transport.rs>) emits `reasoning_effort` for OpenAI Chat/Bedrock, `reasoning.effort` for OpenAI Responses, `output_config.effort` for Anthropic Messages, and `think` for Ollama `/api/chat` (`extra-high` maps to `xhigh` on the wire).
+- **desktop ui and cli.** [models.rs](<../crates/acedia-ui/src/models.rs>) and [panels.rs](<../crates/acedia-ui/src/panels.rs>) expose selectable effort chips (`default`, `low`, `medium`, `high`, `extra-high`, `max`) in the profile form and display the configured effort on each model card. [main.rs](<../crates/acedia-cli/src/main.rs>) and standalone `acedia-llm` accept `--effort` (`--reasoning-effort`) on profile add and test/complete calls and print effort in `llm list`.
+
+**what was observed.** [acedia-llm tests](<../crates/acedia-llm/src/transport.rs>) verified all five levels across all four providers plus unset omission and loopback profile/override wire framing; [acedia-runtime tests](<../crates/acedia-runtime/src/profiles.rs>) proved database persistence across reopen; [acedia-ui tests](<../crates/acedia-ui/src/host/selection_tests.rs>) proved chip selection, card display, and edit updates; [acedia-cli desk tests](<../crates/acedia-cli/tests/desk.rs>) proved `--effort extra-high` on profile add and `--effort max` per-call override over loopback TCP.
 
 ## input/output token limits and vault-sealed profile api keys
 

@@ -175,6 +175,9 @@ pub(crate) fn openai_chat_body(model: &str, request: &CompletionRequest) -> Valu
     if let Some(temperature) = request.temperature {
         body["temperature"] = json!(temperature);
     }
+    if let Some(effort) = request.reasoning_effort {
+        body["reasoning_effort"] = json!(effort.wire_value());
+    }
     if !request.tools.is_empty() {
         body["tools"] = json!(request
             .tools
@@ -254,6 +257,9 @@ pub(crate) fn anthropic_body(model: &str, request: &CompletionRequest) -> Value 
     if let Some(temperature) = request.temperature {
         body["temperature"] = json!(temperature);
     }
+    if let Some(effort) = request.reasoning_effort {
+        body["output_config"] = json!({"effort": effort.wire_value()});
+    }
     if !request.tools.is_empty() {
         body["tools"] = json!(
             request
@@ -303,6 +309,9 @@ pub(crate) fn responses_body(model: &str, request: &CompletionRequest) -> Value 
         "input": input,
         "max_output_tokens": request.max_tokens.unwrap_or(4096),
     });
+    if let Some(effort) = request.reasoning_effort {
+        body["reasoning"] = json!({"effort": effort.wire_value()});
+    }
     if !request.tools.is_empty() {
         body["tools"] = json!(
             request
@@ -344,6 +353,9 @@ pub(crate) fn ollama_body(model: &str, request: &CompletionRequest) -> Value {
         "stream": false,
         "options": {"num_predict": request.max_tokens.unwrap_or(4096)},
     });
+    if let Some(effort) = request.reasoning_effort {
+        body["think"] = json!(effort.wire_value());
+    }
     if !request.tools.is_empty() {
         body["tools"] = json!(request
             .tools
@@ -367,6 +379,7 @@ impl Transport for HttpTransport {
         let model = request.model.as_deref().unwrap_or(&profile.model);
         let mut effective = request.clone();
         effective.max_tokens = Some(profile.effective_max_output_tokens(request.max_tokens));
+        effective.reasoning_effort = profile.effective_reasoning_effort(request.reasoning_effort);
         match profile.provider {
             ProviderKind::Anthropic => {
                 let response = self
@@ -1042,5 +1055,117 @@ mod tests {
             );
             assert!(wire.contains("\"max_output_tokens\":16384"), "{wire}");
         }
+    }
+
+    #[test]
+    fn reasoning_effort_parses_and_serializes_for_all_providers_and_levels() {
+        for (raw, expected, wire) in [
+            ("low", ReasoningEffort::Low, "low"),
+            ("medium", ReasoningEffort::Medium, "medium"),
+            ("high", ReasoningEffort::High, "high"),
+            ("extra-high", ReasoningEffort::ExtraHigh, "xhigh"),
+            ("xhigh", ReasoningEffort::ExtraHigh, "xhigh"),
+            ("EXTRA_HIGH", ReasoningEffort::ExtraHigh, "xhigh"),
+            ("max", ReasoningEffort::Max, "max"),
+        ] {
+            let parsed = ReasoningEffort::parse(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(parsed.wire_value(), wire);
+            let mut req = CompletionRequest::text(vec![Message::user("think")]);
+            req.reasoning_effort = Some(parsed);
+
+            let chat = openai_chat_body("m", &req);
+            assert_eq!(chat["reasoning_effort"], wire);
+
+            let resp = responses_body("m", &req);
+            assert_eq!(resp["reasoning"]["effort"], wire);
+
+            let anth = anthropic_body("m", &req);
+            assert_eq!(anth["output_config"]["effort"], wire);
+
+            let ollama = ollama_body("m", &req);
+            assert_eq!(ollama["think"], wire);
+        }
+        assert!(ReasoningEffort::parse("ultra").is_err());
+
+        // when unset, no reasoning/effort/think field is emitted.
+        let bare = CompletionRequest::text(vec![Message::user("plain")]);
+        assert!(
+            openai_chat_body("m", &bare)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        assert!(responses_body("m", &bare).get("reasoning").is_none());
+        assert!(anthropic_body("m", &bare).get("output_config").is_none());
+        assert!(ollama_body("m", &bare).get("think").is_none());
+    }
+
+    #[tokio::test]
+    async fn profile_reasoning_effort_applies_and_request_override_wins() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&captured);
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                sink.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let body = json!({
+                    "id": "resp-effort",
+                    "model": "glm-5.4",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                    "usage": {"input_tokens": 5, "output_tokens": 2}
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let transport = HttpTransport::new(Arc::new(EnvironmentCredentials));
+        let mut profile = Profile::ollama("glm", "glm-5.4", &format!("http://{addr}/v1"));
+        profile.provider = ProviderKind::OpenAiResponses;
+        profile.reasoning_effort = Some(ReasoningEffort::ExtraHigh);
+
+        let default_req = CompletionRequest::text(vec![Message::user("hi")]);
+        assert_eq!(
+            transport
+                .complete(&profile, &default_req)
+                .await
+                .unwrap()
+                .content,
+            "ok"
+        );
+
+        let mut override_req = CompletionRequest::text(vec![Message::user("hi")]);
+        override_req.reasoning_effort = Some(ReasoningEffort::Max);
+        assert_eq!(
+            transport
+                .complete(&profile, &override_req)
+                .await
+                .unwrap()
+                .content,
+            "ok"
+        );
+
+        let wires = captured.lock().unwrap();
+        assert_eq!(wires.len(), 2);
+        assert!(
+            wires[0].contains("\"reasoning\":{\"effort\":\"xhigh\"}"),
+            "{}",
+            wires[0]
+        );
+        assert!(
+            wires[1].contains("\"reasoning\":{\"effort\":\"max\"}"),
+            "{}",
+            wires[1]
+        );
     }
 }
