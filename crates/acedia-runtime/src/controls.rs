@@ -196,6 +196,9 @@ impl AppRuntime {
         drop(current);
         self.engine.wake(id);
         self.refresh_proxy_scopes();
+        // a task that runs on its own gets its proxy credentials here, not
+        // when a person asks for the proxy address.
+        self.ensure_proxy_tokens([id]);
         Ok(())
     }
 }

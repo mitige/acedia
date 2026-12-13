@@ -434,6 +434,21 @@ impl AppRuntime {
             .ok_or_else(|| RuntimeError::Message("the task has no proxy token".into()))
     }
 
+    /// gives running tasks their proxy credentials while capture runs. a
+    /// task that starts, or a proxy that starts while tasks run, then needs
+    /// no further step before a tool may use the proxy. without this, a task
+    /// that runs on its own would have no credentials until a person asked
+    /// for the proxy address. a failure is left to the tool that needs the
+    /// proxy to report.
+    fn ensure_proxy_tokens(&self, tasks: impl IntoIterator<Item = Id>) {
+        if self.capture_address().is_none() {
+            return;
+        }
+        for task_id in tasks {
+            let _ = self.ensure_token(task_id);
+        }
+    }
+
     fn ensure_token(&self, task_id: Id) -> Result<(), RuntimeError> {
         if let Err(error) = self.check_revision() {
             self.access.clear_scope(task_id);
@@ -764,6 +779,16 @@ impl AppRuntime {
             "capture_started",
             &serde_json::json!({"address": address.to_string()}),
         )?;
+        // tasks that already run can use the proxy from now on.
+        let running: Vec<Id> = self
+            .workspace
+            .read()
+            .tasks
+            .values()
+            .filter(|task| task.phase == TaskPhase::Running)
+            .map(|task| task.id)
+            .collect();
+        self.ensure_proxy_tokens(running);
         Ok(address)
     }
 

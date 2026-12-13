@@ -2172,12 +2172,13 @@
       "id": "A004",
       "name": "nuclei stage",
       "acedia": "crates/acedia-agent/src/runtime/nuclei.rs",
-      "behavior": "one bounded scan of explicitly allowed targets through the task recording proxy. matches enter the shared scope-checked ingest as third-party intelligence. a one-day memo skips targets a completed scan already covered with the same selection, and a clean target leaves the untested list",
+      "behavior": "one bounded scan of explicitly allowed targets. its requests to other hosts pass through the task recording proxy. matches enter the shared scope-checked ingest as third-party intelligence. a one-day memo skips targets a completed scan already covered with the same selection, and a clean target leaves the untested list",
       "verification": [
         "acedia_agent::runtime::tests::nuclei::nuclei_scan_passes_only_explicitly_allowed_targets_to_the_scanner",
-        "acedia_agent::runtime::tests::nuclei::a_clean_scan_covers_its_targets_and_is_not_repeated_for_a_day"
+        "acedia_agent::runtime::tests::nuclei::a_clean_scan_covers_its_targets_and_is_not_repeated_for_a_day",
+        "acedia_runtime::tests::desk::the_installed_nuclei_engine_scans_the_loopback_laboratory"
       ],
-      "limit": "observed only with a local stand-in program. a real nuclei installation and a real target were not used"
+      "limit": "the default suite uses a local stand-in program. when a nuclei engine is installed, one test runs it against a laboratory on the loopback interface with a template written by the test. the engine never uses a proxy for a loopback address, so that scan is contacted directly and leaves no recorded traffic. no other target was scanned"
     },
     {
       "id": "A005",

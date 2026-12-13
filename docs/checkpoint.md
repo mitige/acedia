@@ -1,8 +1,20 @@
-# checkpoint: what a worker is given
+# checkpoint: a scan with the real nuclei engine
 
-the working tree is based on `138aa8f`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `774eb20`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## a scan with the real nuclei engine
+
+**a nuclei engine is now installed on this machine, with a template set.** the nuclei stage had only ever been exercised with a local stand-in program. [one test](<../crates/acedia-runtime/src/tests/desk.rs>) now runs the installed engine for real. it is skipped when no engine is installed, so the default suite stays hermetic and the stand-in tests remain the rule.
+
+the test takes the route of an operator: it names the engine and a template, turns capture on, starts the task and calls the tool. the template is written by the test and asks for one path of a laboratory on the loopback interface. the engine ran it, matched the marker and finished cleanly. the match was stored as third-party intelligence, never as a finding, and linked to the direction. the laboratory saw requests for that one path and no other.
+
+**the test found a defect that would have stopped autonomous work.** the first scan was refused as if capture were off. a task received its proxy credentials only when a person asked for the proxy address, by opening the panel or running a command. a task that ran on its own with capture on had none, so every tool that needs the proxy was refused. [credentials are now created](<../crates/acedia-runtime/src/controls.rs>) when a task starts or resumes under a running proxy, and when capture starts under running tasks. [a second test](<../crates/acedia-runtime/src/tests/desk.rs>) covers both orders and runs without an engine. a paused task keeps its token but loses its scope at the proxy, so the token grants nothing until it resumes.
+
+**one limit is now stated.** the engine never uses a proxy for a loopback address. that is a rule of its own runtime, and the reference application hands the proxy over in the same way. so a scan of a target on the same machine is contacted directly and leaves no recorded traffic. requests to other hosts pass through the recording proxy. the test asserts this, and the guide and the inventory say it.
+
+the inventory keeps 6 implemented rows, 99 in progress and 37 planned. the [nuclei addition](<feature-inventory.md#additions-beyond-upstream>) records the real run and the limit.
 
 ## what a worker is given
 
@@ -287,7 +299,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 445 tests passed with no failures or ignores: 83 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 77 agent, 70 runtime, 78 ui, 11 cli integration and 19 verifier tests. all 443 from the previous checkpoint still passed, with two additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 447 tests passed with no failures or ignores: 83 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 77 agent, 72 runtime, 78 ui, 11 cli integration and 19 verifier tests. all 445 from the previous checkpoint still passed, with two additions. one of them runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -327,7 +339,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 521 references in its rows, up from 519, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 545 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 521 references in its rows and 25 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 546 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -345,14 +357,18 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 - let the closing round record lessons from the work, and keep them with the outcome.
 - score profiles by recorded reliability instead of the order set by hand.
-- run one local end-to-end scan against the loopback laboratory once a nuclei installation is available offline, and keep the stand-in tests as the default. do not contact any other target.
+- the scan with the real engine covered a loopback target only. the engine never uses a proxy for a loopback address, so that scan left no recorded traffic. a scan of another host through the recording proxy has not been observed. do not contact any target that is not a local fixture.
 - compare the original triage and separate report workflow states, including dismissed counts and proof exclusions, with the pinned database. keep operator dispositions independent of automatic reassessment. show a plaintext warning next to the full export action as well as in reports.
 - reconcile receipts and evidence that were published without a corresponding workspace save. keep quarantined records available for review without repeating actions.
 - compare a local archive from the pinned writer if one becomes available. keep absent optional integrations explicit and test only local fixtures or mocks.
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes, none of which changed. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `1fa7a3f89953131c3d955e69623aec9bde8eba697eaef4d9acc506b52baf2b54`. the llm and verifier hashes did not change. the installer repeated the same 445 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes, none of which changed. the suite included the scan with the installed engine. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `178b7ab9cb50880bd1843fa879ed3db7552801e9761eec31e6be0353cf85aa7d`. the llm and verifier hashes did not change. the installer repeated the same 447 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: what a worker is given
+
+the earlier verification compared the same twelve rune scenes, none of which changed. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `1fa7a3f89953131c3d955e69623aec9bde8eba697eaef4d9acc506b52baf2b54`. the installer repeated 445 tests before copying binaries.
 
 ## previous installation: replaying a recorded exchange
 

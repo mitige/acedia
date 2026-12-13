@@ -53,7 +53,7 @@ three rules hold throughout. a task needs your explicit authorization and a decl
 
 - there is no sandbox. when you enable agent commands, they run on your machine as you.
 - only a planner and a worker run on their own. artex's goals, retester, auto and pentest roles are not implemented.
-- the nuclei stage was tested with a local stand-in program, not with a real installation against a real target.
+- the nuclei stage has not been run against a real target. one test runs an installed engine against a laboratory on the same machine.
 - chat has no streaming reply, and several routing rules of the reference reasoning project were not ported. the inventory lists them.
 - there is no web interface, no remote access and no live view of a session.
 - a settled task records counts and a reason, with no lessons or written summary.

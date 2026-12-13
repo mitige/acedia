@@ -1528,3 +1528,251 @@ async fn an_operator_replays_a_stored_exchange_as_recorded_or_edited() {
         2
     );
 }
+
+/// an installed program, looked up on the path of this process.
+fn installed(program: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|directory| directory.join(program))
+            .find(|path| path.is_file())
+    })
+}
+
+/// a loopback laboratory with one marker that only a local template knows.
+async fn marked_laboratory() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0_u8; 4096];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..read]).into_owned();
+            let path = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_owned();
+            sink.lock().unwrap().push(path.clone());
+            let answer = if path.ends_with("/health") {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 52\r\nConnection: close\r\n\r\n{\"service\":\"acedia-fixture-7f3a\",\"version\":\"lab\"}"
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    (address, seen)
+}
+
+/// one scan with the installed nuclei engine, as an operator runs it: the
+/// settings name the engine and a template, the capture switch is on, and a
+/// worker calls the tool. the engine talks to the loopback laboratory only.
+/// the test is skipped when the engine is not installed, so the default suite
+/// stays hermetic and the stand-in tests remain the rule.
+#[tokio::test]
+async fn the_installed_nuclei_engine_scans_the_loopback_laboratory() {
+    use acedia_core::model::{Asset, AssetKind, EdgeKind, NodeKind};
+    let Some(program) = installed("nuclei") else {
+        eprintln!("nuclei is not installed on the path of this process; skipped");
+        return;
+    };
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    let (lab, seen) = marked_laboratory().await;
+    let target = format!("http://127.0.0.1:{}/", lab.port());
+    let templates = tempfile::tempdir().unwrap();
+    std::fs::write(
+        templates.path().join("acedia-fixture-marker.yaml"),
+        concat!(
+            "id: acedia-fixture-marker\n",
+            "info:\n",
+            "  name: acedia local laboratory marker\n",
+            "  author: acedia\n",
+            "  severity: info\n",
+            "  description: marks the loopback laboratory of the acedia tests.\n",
+            "http:\n",
+            "  - method: GET\n",
+            "    path:\n",
+            "      - \"{{BaseURL}}/health\"\n",
+            "    matchers:\n",
+            "      - type: word\n",
+            "        part: body\n",
+            "        words:\n",
+            "          - \"acedia-fixture-7f3a\"\n",
+        ),
+    )
+    .unwrap();
+    // the operator names the engine and the template, and turns capture on.
+    app.select_execution(ExecutionChoice::LocalDevelopment)
+        .unwrap();
+    app.set_nuclei_config(Some(NucleiConfig {
+        program,
+        templates: templates.path().to_path_buf(),
+        rate_limit: 20,
+        concurrency: 2,
+    }))
+    .unwrap();
+    let proxy = app
+        .start_capture("127.0.0.1:0".parse().unwrap(), None)
+        .unwrap();
+    assert!(proxy.ip().is_loopback());
+    {
+        let company = app.workspace.read().tasks[&task].company_id;
+        app.workspace
+            .write()
+            .insert_asset(Asset::new(company, AssetKind::Ip, "127.0.0.1", None));
+    }
+    app.start(task).unwrap();
+    let intent = app
+        .workspace
+        .write()
+        .claim_next(task, "worker-0", "mock", 1800)
+        .unwrap();
+    let fence = app.workspace.read().nodes[&intent].fence;
+    let ctx = acedia_agent::ToolContext::worker(task, intent, fence, "worker-0");
+    let result = app
+        .runtime()
+        .call(
+            &ctx,
+            "nuclei_scan",
+            json!({"targets": [target], "timeout_secs": 120}),
+        )
+        .await;
+    assert!(result.ok, "{}", result.output);
+    let start = result.output.find("<untrusted_output_").map_or(0, |index| {
+        result.output[index..]
+            .find('\n')
+            .map_or(0, |offset| index + offset + 1)
+    });
+    let end = result
+        .output
+        .rfind("\n</untrusted_output_")
+        .unwrap_or(result.output.len());
+    let reply: serde_json::Value = serde_json::from_str(&result.output[start..end]).unwrap();
+    // the engine ran the template, matched the marker and finished cleanly.
+    assert_eq!(reply["complete"], true, "{reply}");
+    assert_eq!(reply["records"], 1, "{reply}");
+    let items = reply["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{reply}");
+    assert_eq!(items[0]["template"], "acedia-fixture-marker", "{reply}");
+    assert_eq!(items[0]["severity"], "info");
+    assert_eq!(reply["matches_by_severity"], json!({"info": 1}));
+    // the match is stored as third-party intelligence, not as a finding.
+    let fact: Id = reply["fact_id"].as_str().unwrap().parse().unwrap();
+    {
+        let workspace = app.workspace.read();
+        let node = &workspace.nodes[&fact];
+        assert_eq!(node.kind, NodeKind::Fact);
+        assert_eq!(node.title, "nuclei scan: 1 matches on 1 targets");
+        let fields: serde_json::Value = serde_json::from_str(&node.body).unwrap();
+        assert_eq!(fields["kind"], "nuclei_scan");
+        assert_eq!(fields["source"], "third_party_intel");
+        assert_eq!(fields["complete"], true);
+        assert!(
+            workspace.edges.iter().any(|edge| edge.from == intent
+                && edge.to == fact
+                && edge.kind == EdgeKind::Yields),
+            "the scan is linked to the direction"
+        );
+    }
+    // the engine asked the laboratory for the one path of the template, and
+    // the request reached it through the recording proxy.
+    let paths = seen.lock().unwrap().clone();
+    assert!(paths.iter().any(|path| path == "/health"), "{paths:?}");
+    assert!(
+        paths.iter().all(|path| path == "/health"),
+        "the engine asked for another path: {paths:?}"
+    );
+    // the engine reaches the laboratory directly. a proxy named through the
+    // environment is never used for a loopback address, so a scan of a target
+    // on this machine leaves no recorded traffic. other hosts pass through the
+    // recording proxy.
+    let recorded = app
+        .runtime()
+        .traffic
+        .as_ref()
+        .unwrap()
+        .list()
+        .into_iter()
+        .filter(|exchange| exchange.task_id == Some(task))
+        .count();
+    assert_eq!(recorded, 0);
+    // the output of the engine is kept with the task.
+    let output = reply["output_file"].as_str().unwrap();
+    let kept = app
+        .runtime()
+        .run_root
+        .as_ref()
+        .expect("a task directory")
+        .join(task.to_string())
+        .join(output);
+    assert!(kept.is_file(), "{}", kept.display());
+}
+
+/// a task that runs on its own gets its proxy credentials when it starts,
+/// and a proxy that starts under running tasks gives them too. no person has
+/// to ask for the proxy address first.
+#[tokio::test]
+async fn a_running_task_gets_its_proxy_credentials_without_a_person_asking() {
+    let first_home = home();
+    let app = seeded(&first_home);
+    let task = only_task(&app);
+    let credentials = |app: &AppRuntime| {
+        app.runtime()
+            .proxy_link
+            .as_ref()
+            .and_then(|link| link.url_for(task))
+    };
+    app.start(task).unwrap();
+    // no proxy is running, so there is nothing to hand out.
+    assert!(credentials(&app).is_none());
+    app.start_capture("127.0.0.1:0".parse().unwrap(), None)
+        .unwrap();
+    // the proxy started while the task was running.
+    let first = credentials(&app).expect("the running task has credentials");
+    assert!(first.starts_with("http://") && first.contains('@'));
+    // a task that starts under a running proxy has them at once.
+    // a paused task keeps its token, but its scope is withdrawn at the proxy,
+    // so the token grants nothing until the task resumes.
+    app.pause(task).unwrap();
+    assert!(app.access.scope_of(task).is_none());
+    app.resume(task).unwrap();
+    assert!(app.access.scope_of(task).is_some());
+    assert_eq!(credentials(&app).as_deref(), Some(first.as_str()));
+    let second = home();
+    let other = seeded(&second);
+    let other_task = only_task(&other);
+    other
+        .start_capture("127.0.0.1:0".parse().unwrap(), None)
+        .unwrap();
+    assert!(
+        other
+            .runtime()
+            .proxy_link
+            .as_ref()
+            .unwrap()
+            .url_for(other_task)
+            .is_none()
+    );
+    other.start(other_task).unwrap();
+    assert!(
+        other
+            .runtime()
+            .proxy_link
+            .as_ref()
+            .unwrap()
+            .url_for(other_task)
+            .is_some()
+    );
+}

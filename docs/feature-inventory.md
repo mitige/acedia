@@ -180,12 +180,12 @@ these have no upstream row. they are recorded in the [machine-readable inventory
 | A001 | task form with authorized host targets and an objective | `crates/acedia-ui/src/forms.rs` | three runtime and pointer tests |
 | A002 | operator intent form, scope rules and direction controls | `crates/acedia-ui/src/forms.rs` | six runtime and pointer tests |
 | A003 | session engine that advances running tasks | `crates/acedia-runtime/src/engine_loop.rs` | two runtime tests and one desktop test |
-| A004 | nuclei scan of allowed targets with a one-day memo | `crates/acedia-agent/src/runtime/nuclei.rs` | nine tests with a local stand-in program |
+| A004 | nuclei scan of allowed targets with a one-day memo | `crates/acedia-agent/src/runtime/nuclei.rs` | nine tests with a local stand-in program, and one with an installed engine |
 | A005 | execution backend and nuclei settings | `crates/acedia-runtime/src/lib.rs` | one runtime test and one cli test |
 | A006 | bounded budget and one closing round | `crates/acedia-agent/src/engine.rs` | four engine, runtime and pointer tests |
 | A007 | profile editing and the model chain of a task | `crates/acedia-runtime/src/profiles.rs` | one runtime, one cli and one pointer test |
 
-a004 was observed only with a local stand-in program. a real nuclei installation and a real target were not used. a scanner match is third-party intelligence and never becomes a finding without a recorded proof.
+a004 is tested with a local stand-in program. when a nuclei engine is installed, one test also runs it against a laboratory on the loopback interface. the engine never uses a proxy for a loopback address, so that scan leaves no recorded traffic. no real target was scanned. a scanner match is third-party intelligence and never becomes a finding without a recorded proof.
 
 ## verification rule
 
