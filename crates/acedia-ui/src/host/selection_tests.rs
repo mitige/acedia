@@ -938,6 +938,134 @@ fn a_profile_keeps_its_priority_and_window_and_a_cooling_one_can_be_recovered() 
     assert!(!shown.iter().any(|line| line.contains("cooldown")));
 }
 
+/// a loopback listener that answers each connection and keeps what it
+/// received.
+fn echo_listener() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while let Ok(read) = stream.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                if buffer.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buffer).into_owned());
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    (address, received)
+}
+
+#[test]
+fn a_selected_exchange_is_replayed_on_its_own_thread_and_a_refusal_opens_nothing() {
+    use acedia_core::ScopeDecision;
+    let (address, received) = echo_listener();
+    let mut f = fixture(TaskPhase::Running);
+    // the task may contact the loopback listener, and nothing else here.
+    let review = f.app.workspace.read().task_review(f.first).unwrap();
+    f.app
+        .add_scope_rule(review, ScopeDecision::Allow, "127.0.0.1")
+        .unwrap();
+    let book = f.app.runtime().traffic.as_ref().unwrap().clone();
+    let mut stored = recorded(Some(f.first), 200);
+    stored.url = format!("http://{address}/one");
+    stored.request_headers = vec![("Host".into(), address.clone())];
+    stored.session_id = None;
+    stored.source = "fixture".into();
+    let first = book.insert(stored.clone()).unwrap();
+    // a second exchange names a host no rule allows.
+    let mut outside = stored.clone();
+    outside.id = Id::new_v4();
+    outside.url = "http://replay-fixture.invalid/two".into();
+    outside.request_headers = vec![("Host".into(), "replay-fixture.invalid".into())];
+    let second = book.insert(outside).unwrap();
+    f.click("ws-1");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0);
+    assert!(f.shell.find("traffic-replay").is_some());
+    // the newest exchange is selected first: choose the one in scope.
+    f.click(&format!("traffic-{first}"));
+    f.shell.frame(2.0);
+    f.click("traffic-replay");
+    // the window keeps running: the request is out on another thread.
+    f.shell.update(|desktop, _| {
+        desktop.poll_step();
+    });
+    assert_eq!(
+        f.shell.state.ui.traffic_notice.as_deref(),
+        Some("replaying the selected exchange.")
+    );
+    let settled = |f: &mut Fixture| {
+        for _ in 0..400 {
+            f.shell.update(|desktop, _| {
+                desktop.poll_step();
+            });
+            if f.shell
+                .state
+                .ui
+                .traffic_notice
+                .as_deref()
+                .is_some_and(|notice| notice != "replaying the selected exchange.")
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the replay did not answer");
+    };
+    settled(&mut f);
+    assert_eq!(
+        f.shell.state.ui.traffic_notice.as_deref(),
+        Some("replayed the exchange: the answer had status 200 and 2 bytes.")
+    );
+    let sent = received.lock().unwrap().clone();
+    assert!(sent[0].starts_with("GET /one HTTP/1.1"), "{}", sent[0]);
+    // the new exchange is stored under the one it came from.
+    let replays: Vec<_> = book
+        .list()
+        .into_iter()
+        .filter(|exchange| exchange.parent_id == Some(first) && exchange.source == "replay")
+        .collect();
+    assert_eq!(replays.len(), 1);
+    // the second exchange is selected next. its target is outside every rule,
+    // so nothing is sent and the reason is shown without any address.
+    f.click(&format!("traffic-{second}"));
+    f.shell.frame(2.0);
+    assert_eq!(f.shell.state.ui.selected_traffic, Some(second));
+    f.click("traffic-replay");
+    f.shell.update(|desktop, _| {
+        desktop.poll_step();
+    });
+    assert_eq!(
+        f.shell.state.ui.traffic_notice.as_deref(),
+        Some("replaying the selected exchange.")
+    );
+    settled(&mut f);
+    let notice = f.shell.state.ui.traffic_notice.clone().unwrap();
+    assert!(
+        notice.starts_with("the exchange was not replayed: "),
+        "{notice}"
+    );
+    assert!(!notice.contains("replay-fixture.invalid"), "{notice}");
+    assert_eq!(received.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
@@ -1898,7 +2026,7 @@ fn traffic_is_task_local_and_only_refreshes_public_metadata_on_demand() {
         view.contains("response body") && view.contains("preview only") && view.contains("970031")
     );
     assert!(!view.contains("private-") && !view.contains("request body"));
-    for key in ["traffic-replay", "traffic-har", "traffic-retain"] {
+    for key in ["traffic-har", "traffic-retain"] {
         assert!(f.shell.find(key).is_none());
     }
     let later = book.insert(recorded(Some(f.first), 204)).unwrap();

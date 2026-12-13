@@ -22,6 +22,30 @@ struct PendingLaunch {
 
 static PENDING_LAUNCH: Mutex<Option<PendingLaunch>> = Mutex::new(None);
 
+/// a replay that runs on its own thread. the window keeps drawing while the
+/// request is out.
+#[derive(Clone)]
+struct ReplayJob {
+    parent: acedia_core::Id,
+    outcome: std::sync::Arc<Mutex<Option<Result<acedia_runtime::Exchange, String>>>>,
+}
+
+/// the reason of a failure without any address in it: a url can carry a
+/// query or a path that must not reach the panel.
+fn without_addresses(reason: &str) -> String {
+    reason
+        .split_whitespace()
+        .map(|word| {
+            if word.contains("://") {
+                "[address]".to_owned()
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod selection_tests;
 
@@ -38,6 +62,8 @@ pub struct DesktopShell {
     /// the operator's handle for each message the engine has not answered.
     chat_waiting: Vec<u64>,
     chat_nonce: u64,
+    /// replays that have not answered yet.
+    replays: Vec<ReplayJob>,
     /// an embedder drives steps itself. its shell reports the switch but
     /// starts no thread until it asks for an autonomous shell.
     engine_suspended: bool,
@@ -63,6 +89,7 @@ impl DesktopShell {
             engine_seen: 0,
             chat_waiting: Vec::new(),
             chat_nonce: 0,
+            replays: Vec::new(),
             engine_suspended: launch.suspended,
         };
         if shell.runtime.is_some() {
@@ -558,6 +585,71 @@ impl DesktopShell {
         }
     }
 
+    /// re-sends a recorded exchange on its own thread, as it was recorded.
+    /// the request passes the gate of any other request of the task.
+    fn replay_traffic(&mut self, parent: acedia_core::Id) {
+        let Some(runtime) = self.runtime.clone() else {
+            self.note("runtime_unavailable", "replay traffic");
+            return;
+        };
+        if self
+            .replays
+            .iter()
+            .any(|job| job.parent == parent && job.outcome.lock().is_none())
+        {
+            self.ui.traffic_notice = Some("this exchange is being replayed already.".into());
+            return;
+        }
+        let outcome = std::sync::Arc::new(Mutex::new(None));
+        let slot = outcome.clone();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Runtime::new()
+                .map_err(|error| error.to_string())
+                .and_then(|reactor| {
+                    reactor
+                        .block_on(runtime.replay_traffic(parent, None))
+                        .map_err(|error| error.to_string())
+                });
+            *slot.lock() = Some(result);
+        });
+        self.replays.push(ReplayJob { parent, outcome });
+        self.ui.traffic_notice = Some("replaying the selected exchange.".into());
+    }
+
+    /// collects the replays that answered on their own threads. it reports
+    /// whether anything changed.
+    fn collect_replay(&mut self) -> bool {
+        let mut finished = Vec::new();
+        for job in &self.replays {
+            if let Some(outcome) = job.outcome.lock().clone() {
+                finished.push(outcome);
+            }
+        }
+        if finished.is_empty() {
+            return false;
+        }
+        self.replays.retain(|job| job.outcome.lock().is_none());
+        for outcome in finished {
+            self.ui.traffic_notice = Some(match outcome {
+                Ok(exchange) => format!(
+                    "replayed the exchange: the answer had status {} and {} bytes.",
+                    exchange
+                        .response_status
+                        .map_or_else(|| "none".to_owned(), |status| status.to_string()),
+                    exchange.response_body.bytes.len()
+                ),
+                Err(reason) => format!(
+                    "the exchange was not replayed: {}",
+                    without_addresses(&reason)
+                ),
+            });
+        }
+        // the list is read again so a new exchange appears at once.
+        self.ui.traffic = None;
+        self.open_traffic();
+        true
+    }
+
     /// closes the breaker of one profile at once.
     fn recover_profile(&mut self, profile_id: String) {
         let Some(runtime) = &self.runtime else {
@@ -699,6 +791,7 @@ impl DesktopShell {
                 UiOp::Decide { review, allow } => self.decide(review, allow),
                 UiOp::AlwaysAllow(review) => self.always_allow(review),
                 UiOp::RecoverProfile(id) => self.recover_profile(id),
+                UiOp::ReplayTraffic(parent) => self.replay_traffic(parent),
                 UiOp::RefreshTraffic(target) => {
                     if self.traffic_task() == Some(target.id)
                         && self.ui.project.task_target(target.id) == Some(target)
@@ -781,6 +874,7 @@ impl DesktopShell {
         self.apply_ops();
         let dirty = self.open_activity() || dirty;
         let dirty = self.open_traffic() || dirty;
+        let dirty = self.collect_replay() || dirty;
         self.collect_chat();
         // the engine steps tasks on its own thread: refresh when it did.
         let generation = self.engine.as_ref().map_or(0, EngineLoop::generation);

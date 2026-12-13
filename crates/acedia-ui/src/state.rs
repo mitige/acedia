@@ -289,6 +289,8 @@ pub enum UiOp {
     AlwaysAllow(ApprovalReview),
     /// closes the breaker of one profile at once.
     RecoverProfile(String),
+    /// re-sends a recorded exchange of the selected task as it was recorded.
+    ReplayTraffic(Uuid),
     RefreshTraffic(TaskTarget),
     CheckModels,
     SaveProfile,
@@ -495,6 +497,8 @@ pub struct AppState {
     pub approval_history: bool,
     pub approval_error: Option<String>,
     pub selected_traffic: Option<Uuid>,
+    /// the outcome of the last replay, shown in the traffic panel.
+    pub traffic_notice: Option<String>,
     pub capture_enabled: bool,
     /// the loopback listener of the recording proxy, when it is running.
     pub capture_proxy: Option<std::net::SocketAddr>,
@@ -533,6 +537,7 @@ impl AppState {
         self.proxy_hint = None;
         self.traffic = None;
         self.selected_traffic = None;
+        self.traffic_notice = None;
         // the intent and scope forms belong to the task they were opened for.
         self.intent_form.close();
         self.scope_form.close();
@@ -683,6 +688,7 @@ impl AppState {
             approval_history: false,
             approval_error: None,
             selected_traffic: None,
+            traffic_notice: None,
             capture_enabled: false,
             capture_proxy: None,
             socks5_proxy: None,

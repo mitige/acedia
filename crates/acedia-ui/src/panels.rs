@@ -989,15 +989,54 @@ fn traffic<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune:
     };
     let fixture = state.fixture_task == Some(target.id);
     let mut content = col().gap(9.0);
+    // the exchange the operator selected, or the first of the list.
+    let exchange = state
+        .traffic
+        .as_ref()
+        .and_then(|page| page.rows.as_ref())
+        .filter(|rows| !rows.is_empty())
+        .map(|rows| {
+            state
+                .selected_traffic
+                .and_then(|id| rows.iter().find(|row| row.id == id))
+                .unwrap_or(&rows[0])
+                .id
+        });
     if fixture {
         content = content.child(body_text("fixture exchange", theme));
     } else {
-        content = content.child(queued_chip::<S>(
-            "traffic-refresh",
-            "refresh",
-            theme,
-            Some(UiOp::RefreshTraffic(target)),
-        ));
+        content = content.child(
+            row()
+                .gap(6.0)
+                .flex_wrap()
+                .child(queued_chip::<S>(
+                    "traffic-refresh",
+                    "refresh",
+                    theme,
+                    Some(UiOp::RefreshTraffic(target)),
+                ))
+                // the selected exchange is sent again as it was recorded. the
+                // request passes the gate of any other request of the task.
+                .child(match exchange {
+                    Some(id) => action::<S>(
+                        chip("traffic-replay", "replay", false, theme),
+                        move |state| {
+                            if state
+                                .traffic
+                                .as_ref()
+                                .and_then(|page| page.rows.as_ref())
+                                .is_some_and(|rows| rows.iter().any(|row| row.id == id))
+                            {
+                                state.pending_ops.push(UiOp::ReplayTraffic(id));
+                            }
+                        },
+                    ),
+                    None => disabled_chip("traffic-replay", "replay", theme),
+                }),
+        );
+    }
+    if let Some(notice) = &state.traffic_notice {
+        content = content.child(body_text(notice, theme));
     }
     let Some(page) = state.traffic.as_ref().filter(|page| page.target == target) else {
         return content.child(no_data("no summaries loaded for this task.", theme));

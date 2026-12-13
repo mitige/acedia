@@ -1028,12 +1028,21 @@
       "behavior": "Operator-edited HTTP request replay through recording proxy.",
       "invariants": "Input 8 MiB, 200 headers, output 2 MiB; no redirects; drops hop-by-hop/framing headers; exact URL Host preserved and header canonicalization; new target still gate-checked. Single-use nonce bypasses rewrite only when explicitly requested.",
       "integrations": "Traffic replay panel and proxy.",
-      "acedia": "crates/acedia-net/src/traffic.rs",
+      "acedia": "crates/acedia-net/src/replay.rs",
       "state": "in_progress",
       "verification": [
+        "acedia_net::replay::tests::an_edited_request_keeps_its_headers_order_and_repeats",
+        "acedia_net::replay::tests::hop_by_hop_and_reframed_headers_are_not_sent",
+        "acedia_net::replay::tests::a_request_that_breaks_a_rule_is_refused_with_its_reason",
+        "acedia_net::replay::tests::a_host_header_may_only_repeat_the_host_of_the_url",
+        "acedia_net::replay::tests::names_are_canonicalized_and_checked_as_tokens",
+        "complete_http_recording_round_trip",
+        "acedia_runtime::tests::desk::an_operator_replays_a_stored_exchange_as_recorded_or_edited",
+        "cli_replays_a_recorded_exchange_as_edited_or_as_it_was",
+        "acedia_ui::host::selection_tests::a_selected_exchange_is_replayed_on_its_own_thread_and_a_refusal_opens_nothing",
         "local_lab::complete_http_recording_round_trip"
       ],
-      "remaining": "replay is gated by an operator decision and a refusal opens no connection; operator-edited requests, header canonicalization and hop-by-hop filtering are partial"
+      "remaining": "a replay is sent directly and recorded in the traffic book instead of passing through the capture proxy. the proxy's rewrite rules are therefore never applied to a replay: there is no nonce that bypasses them, and a request for the rules to be applied is refused. no agent tool requests a replay. an operator reaches it from the command line and the traffic panel"
     },
     {
       "id": "U064",

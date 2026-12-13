@@ -1331,3 +1331,200 @@ async fn breaker_state_and_policy_survive_reopening_the_home() {
     }
     let _ = task;
 }
+
+/// a loopback listener that answers each connection and keeps what it
+/// received, so a test can see which requests were sent.
+fn echo_listener() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut body_end = None;
+            while let Ok(read) = stream.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                if body_end.is_none()
+                    && let Some(position) = buffer.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&buffer[..position]).to_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .map_or(0, |value| value.trim().parse::<usize>().unwrap_or(0));
+                    body_end = Some(position + 4 + length);
+                }
+                if body_end.is_some_and(|end| buffer.len() >= end) {
+                    break;
+                }
+            }
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buffer).into_owned());
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    (address, received)
+}
+
+#[tokio::test]
+async fn an_operator_replays_a_stored_exchange_as_recorded_or_edited() {
+    use acedia_net::Exchange;
+    use acedia_net::traffic::CapturedBody;
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    let (address, received) = echo_listener();
+    let traffic = app.runtime().traffic.clone().unwrap();
+    let stored = Exchange {
+        id: Id::new_v4(),
+        task_id: Some(task),
+        session_id: None,
+        source: "fixture".into(),
+        created_at: 1,
+        method: "GET".into(),
+        url: format!("http://{address}/one"),
+        request_headers: vec![
+            ("X-Original".into(), "yes".into()),
+            ("Host".into(), address.clone()),
+        ],
+        request_body: CapturedBody::new(Vec::new()),
+        response_status: Some(200),
+        response_headers: Vec::new(),
+        response_body: CapturedBody::new(b"first".to_vec()),
+        duration_ms: 1,
+        parent_id: None,
+        labels: Default::default(),
+        sequence: 0,
+    };
+    traffic.insert(stored.clone()).unwrap();
+    // as it was recorded: the original headers go out again.
+    let replayed = app.replay_traffic(stored.id, None).await.unwrap();
+    assert_eq!(replayed.source, "replay");
+    assert_eq!(replayed.parent_id, Some(stored.id));
+    assert_eq!(replayed.response_status, Some(200));
+    assert_eq!(replayed.response_body.bytes, b"ok");
+    assert!(
+        replayed
+            .request_headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-original") && value == "yes")
+    );
+    let sent = received.lock().unwrap().clone();
+    assert!(sent[0].starts_with("GET /one HTTP/1.1"), "{}", sent[0]);
+    assert!(
+        sent[0].to_lowercase().contains("x-original: yes"),
+        "{}",
+        sent[0]
+    );
+    // as an operator edited it.
+    let edited = acedia_net::ReplayRequest {
+        method: "POST".into(),
+        url: format!("http://{address}/one"),
+        headers: vec![acedia_net::ReplayHeader {
+            name: "X-Edited".into(),
+            value: "yes".into(),
+        }],
+        body: b"{}".to_vec(),
+        apply_rules: false,
+    };
+    let replayed = app
+        .replay_traffic(stored.id, Some(edited.clone()))
+        .await
+        .unwrap();
+    assert_eq!(replayed.method, "POST");
+    assert_eq!(replayed.request_body.bytes, b"{}");
+    let sent = received.lock().unwrap().clone();
+    assert!(sent[1].starts_with("POST /one HTTP/1.1"), "{}", sent[1]);
+    assert!(sent[1].ends_with("{}"), "{}", sent[1]);
+    // everything below is refused before any connection is opened.
+    let before = received.lock().unwrap().len();
+    let mut rules = edited.clone();
+    rules.apply_rules = true;
+    assert!(
+        app.replay_traffic(stored.id, Some(rules))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("rewrite rules")
+    );
+    assert_eq!(
+        app.replay_traffic(Id::new_v4(), None)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "unknown exchange"
+    );
+    let mut upgrade = edited.clone();
+    upgrade.headers.push(acedia_net::ReplayHeader {
+        name: "Upgrade".into(),
+        value: "websocket".into(),
+    });
+    assert!(
+        app.replay_traffic(stored.id, Some(upgrade))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be replayed")
+    );
+    // an exchange outside the scope of its task opens no connection.
+    let mut outside = stored.clone();
+    outside.id = Id::new_v4();
+    // a host no rule of the task or its company names. the name is under a
+    // reserved domain, so it could not resolve even if the gate failed.
+    outside.url = "http://replay-fixture.invalid/outside".into();
+    outside.request_headers[1].1 = "replay-fixture.invalid".into();
+    traffic.insert(outside.clone()).unwrap();
+    assert_eq!(
+        app.replay_traffic(outside.id, None)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "target is not authorized for replay"
+    );
+    // an exchange that belongs to no task has no scope to check against.
+    let mut orphan = stored.clone();
+    orphan.id = Id::new_v4();
+    orphan.task_id = None;
+    traffic.insert(orphan.clone()).unwrap();
+    assert!(
+        app.replay_traffic(orphan.id, None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("belongs to no task")
+    );
+    // a task that is not authorized replays nothing.
+    app.workspace
+        .write()
+        .tasks
+        .get_mut(&task)
+        .unwrap()
+        .authorized = false;
+    assert!(app.replay_traffic(stored.id, None).await.is_err());
+    assert_eq!(received.lock().unwrap().len(), before);
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "traffic_replayed")
+            .count(),
+        2
+    );
+}

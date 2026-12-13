@@ -523,3 +523,192 @@ fn cli_sets_the_breaker_policy_and_lists_the_priority_of_a_profile() {
     );
     llm(&["recover", "ranked"], true);
 }
+
+/// a loopback listener that answers each connection and keeps what it
+/// received.
+fn echo_listener() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while let Ok(read) = stream.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                let head = String::from_utf8_lossy(&buffer).to_lowercase();
+                if let Some(position) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .map_or(0, |value| value.trim().parse::<usize>().unwrap_or(0));
+                    if buffer.len() >= position + 4 + length {
+                        break;
+                    }
+                }
+            }
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buffer).into_owned());
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    (address, received)
+}
+
+#[test]
+fn cli_replays_a_recorded_exchange_as_edited_or_as_it_was() {
+    use acedia_runtime::{CapturedBody, Exchange};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let task = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"task"), args].concat(), success)
+    };
+    let created = task(
+        &[
+            "new",
+            "--title",
+            "replay the loopback fixture",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+        ],
+        true,
+    );
+    let task_id: acedia_core::Id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    // a recorded exchange of that task, answered by a local listener.
+    let (address, received) = echo_listener();
+    let stored = {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(home, transport).unwrap();
+        let exchange = Exchange {
+            id: acedia_core::Id::new_v4(),
+            task_id: Some(task_id),
+            session_id: None,
+            source: "fixture".into(),
+            created_at: 1,
+            method: "GET".into(),
+            url: format!("http://{address}/one"),
+            request_headers: vec![("Host".into(), address.clone())],
+            request_body: CapturedBody::new(Vec::new()),
+            response_status: Some(200),
+            response_headers: Vec::new(),
+            response_body: CapturedBody::new(b"first".to_vec()),
+            duration_ms: 1,
+            parent_id: None,
+            labels: Default::default(),
+            sequence: 0,
+        };
+        app.runtime()
+            .traffic
+            .as_ref()
+            .unwrap()
+            .insert(exchange.clone())
+            .unwrap();
+        exchange
+    };
+    let id = stored.id.to_string();
+    // as edited.
+    let out = task(
+        &[
+            "replay",
+            &id,
+            "--method",
+            "POST",
+            "--header",
+            "X-Edited: yes",
+            "--body",
+            "{}",
+        ],
+        true,
+    );
+    assert!(
+        out.starts_with("replayed ") && out.contains("status 200"),
+        "{out}"
+    );
+    // as it was recorded.
+    let out = task(&["replay", &id], true);
+    assert!(out.contains("status 200"), "{out}");
+    {
+        let sent = received.lock().unwrap();
+        assert!(sent[0].starts_with("POST /one HTTP/1.1"), "{}", sent[0]);
+        assert!(
+            sent[0].to_lowercase().contains("x-edited: yes"),
+            "{}",
+            sent[0]
+        );
+        assert!(sent[0].ends_with("{}"), "{}", sent[0]);
+        assert!(sent[1].starts_with("GET /one HTTP/1.1"), "{}", sent[1]);
+    }
+    // each of these is refused before any connection is opened.
+    task(&["replay", &id, "--apply-rules"], false);
+    task(&["replay", &acedia_core::Id::new_v4().to_string()], false);
+    task(&["replay", &id, "--header", "no colon"], false);
+    task(
+        &["replay", &id, "--url", "http://replay-fixture.invalid/"],
+        false,
+    );
+    task(&["replay", "not-an-id"], false);
+    assert_eq!(received.lock().unwrap().len(), 2);
+    // both replays are stored under the exchange they came from, with an audit row each.
+    let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+    let app = acedia_runtime::AppRuntime::open_with(home, transport).unwrap();
+    let replays: Vec<_> = app
+        .runtime()
+        .traffic
+        .as_ref()
+        .unwrap()
+        .list()
+        .into_iter()
+        .filter(|exchange| exchange.parent_id == Some(stored.id) && exchange.source == "replay")
+        .collect();
+    assert_eq!(replays.len(), 2);
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "traffic_replayed")
+            .count(),
+        2
+    );
+}

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use acedia_core::guard::{GateDecision, SecretBox};
-use acedia_core::model::{Id, now};
+use acedia_core::guard::SecretBox;
+use acedia_core::model::Id;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 use url::Url;
-use uuid::Uuid;
 
 pub const BODY_PREVIEW_LIMIT: usize = 256 * 1024;
 pub const INGEST_BATCH_LIMIT: usize = 50;
@@ -1018,78 +1017,6 @@ impl TrafficBook {
         let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&exchange).ok()?));
         Some(self.root.join(format!("{digest}.traffic")))
     }
-
-    pub async fn replay<F>(&self, id: Id, authorize: F) -> Result<Exchange, TrafficError>
-    where
-        F: FnOnce(&str) -> GateDecision,
-    {
-        let stored = self
-            .entries
-            .read()
-            .get(&id)
-            .cloned()
-            .ok_or(TrafficError::IncompleteBody)?;
-        if !stored.can_replay() {
-            return Err(TrafficError::IncompleteBody);
-        }
-        if authorize(&stored.url) != GateDecision::Allow {
-            return Err(TrafficError::ScopeDenied);
-        }
-        let method = reqwest::Method::from_bytes(stored.method.as_bytes())
-            .map_err(|_| TrafficError::Method)?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| TrafficError::Replay(error.to_string()))?;
-        let mut request = client.request(method, &stored.url);
-        let raw_headers = self
-            .raw_request_headers(id)
-            .unwrap_or_else(|| stored.request_headers.clone());
-        for (name, value) in &raw_headers {
-            if matches!(
-                name.as_str(),
-                "host" | "content-length" | "proxy-authorization" | "connection"
-            ) {
-                continue;
-            }
-            request = request.header(name, value);
-        }
-        request = request.body(stored.request_body.bytes.clone());
-        let timer = std::time::Instant::now();
-        let response = request
-            .send()
-            .await
-            .map_err(|error| TrafficError::Replay(error.to_string()))?;
-        let status = response.status().as_u16();
-        let headers = sanitize_headers(
-            &response
-                .headers()
-                .iter()
-                .map(|(name, value)| {
-                    (
-                        name.as_str().to_owned(),
-                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        );
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| TrafficError::Replay(error.to_string()))?
-            .to_vec();
-        let mut replay = stored.clone();
-        replay.id = Uuid::new_v4();
-        replay.parent_id = Some(id);
-        replay.created_at = now();
-        replay.response_status = Some(status);
-        replay.response_headers = headers;
-        replay.response_body = CapturedBody::new(body);
-        replay.duration_ms = timer.elapsed().as_millis() as u64;
-        replay.source = "replay".into();
-        self.insert(replay.clone())?;
-        Ok(replay)
-    }
 }
 
 pub fn preview(body: &CapturedBody) -> String {
@@ -1109,6 +1036,7 @@ pub fn stored_archive_path(root: &Path, digest: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     fn exchange() -> Exchange {
         Exchange {

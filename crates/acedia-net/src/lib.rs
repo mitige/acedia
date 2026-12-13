@@ -11,6 +11,7 @@ pub mod noise;
 pub mod process;
 pub mod proxy;
 pub mod proxy_stream;
+pub mod replay;
 pub mod resolver;
 pub mod rewrite;
 pub mod socks5;
@@ -34,6 +35,10 @@ pub use noise::{NoiseGovernor, NoiseProfile};
 pub use process::{ExecutionBackend, ExecutionRequest, ExecutionResult};
 pub use proxy::RecordingProxy;
 pub use proxy_stream::StreamSink;
+pub use replay::{
+    MAX_REPLAY_BODY, MAX_REPLAY_HEADERS, MAX_REPLAY_RESPONSE, PreparedReplay, ReplayError,
+    ReplayHeader, ReplayRequest,
+};
 pub use rewrite::{
     Phase as RewritePhase, RewriteInput, RewriteRequest, RewriteResponse, RewriteResult,
     Rule as RewriteRule, RuleSet as RewriteRuleSet, TraceLine,

@@ -270,6 +270,134 @@ impl ScopedHttpClient {
     }
 }
 
+impl ScopedHttpClient {
+    /// re-sends a stored exchange, as it was recorded or as an operator
+    /// edited it. the request passes the same gate as any other request of
+    /// the task before any connection is opened: authorization, scope, the
+    /// target gate, the resolved addresses and the pin of the host. redirects
+    /// are not followed, no cookie is kept and compression is not negotiated,
+    /// so the request goes out as it was edited. the answer is cut at two
+    /// mebibytes and marked as cut. the exchange is recorded under the one it
+    /// was taken from.
+    pub async fn replay(
+        &self,
+        task: &Task,
+        parent: Id,
+        edited: Option<&crate::replay::PreparedReplay>,
+        traffic: &TrafficBook,
+    ) -> Result<Exchange, HttpClientError> {
+        use crate::replay::{MAX_REPLAY_RESPONSE, ReplayHeader, ReplayRequest, prepare};
+        let stored = traffic.get(parent).ok_or_else(|| {
+            HttpClientError::Capture(TrafficError::Replay("unknown exchange".into()))
+        })?;
+        let prepared = match edited {
+            Some(prepared) => prepared.clone(),
+            None => {
+                if !stored.can_replay() {
+                    return Err(HttpClientError::Capture(TrafficError::IncompleteBody));
+                }
+                let raw = traffic
+                    .raw_request_headers(parent)
+                    .unwrap_or_else(|| stored.request_headers.clone());
+                prepare(&ReplayRequest {
+                    method: stored.method.clone(),
+                    url: stored.url.clone(),
+                    headers: raw
+                        .into_iter()
+                        .map(|(name, value)| ReplayHeader { name, value })
+                        .collect(),
+                    body: stored.request_body.bytes.clone(),
+                    apply_rules: false,
+                })
+                .map_err(|reason| {
+                    HttpClientError::Capture(TrafficError::Replay(reason.to_string()))
+                })?
+            }
+        };
+        let pinned = self.resolve_target(task, &prepared.url).await?;
+        let _noise = self.governor.acquire(&pinned.host).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(15))
+            .no_proxy()
+            .no_gzip()
+            .no_deflate()
+            .resolve_to_addrs(&pinned.host, &pinned.addresses)
+            .build()?;
+        let method = reqwest::Method::from_bytes(prepared.method.as_bytes())
+            .map_err(|_| HttpClientError::InvalidTarget)?;
+        let mut outgoing = client
+            .request(method.clone(), &prepared.url)
+            .body(prepared.body.clone());
+        for (name, value) in &prepared.headers {
+            outgoing = outgoing.header(
+                http::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| HttpClientError::RequestTooLarge)?,
+                http::HeaderValue::from_str(value).map_err(|_| HttpClientError::RequestTooLarge)?,
+            );
+        }
+        if let Some(host) = &prepared.host {
+            outgoing = outgoing.header(http::header::HOST, host.as_str());
+        }
+        let started = Instant::now();
+        let mut response = outgoing.send().await?;
+        let status = response.status().as_u16();
+        self.governor.observe(&pinned.host, status);
+        let headers: Vec<(String, String)> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        // the answer is read in pieces and cut at the limit.
+        let mut body = Vec::new();
+        let mut cut = false;
+        while let Some(chunk) = response.chunk().await? {
+            let room = MAX_REPLAY_RESPONSE.saturating_sub(body.len());
+            if chunk.len() > room {
+                body.extend_from_slice(&chunk[..room]);
+                cut = true;
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let mut replay = stored;
+        replay.id = Uuid::new_v4();
+        replay.parent_id = Some(parent);
+        replay.created_at = acedia_core::now();
+        replay.method = prepared.method.clone();
+        replay.url = prepared.url.clone();
+        replay.request_headers = prepared.headers.clone();
+        replay.request_body = CapturedBody {
+            bytes: prepared.body.clone(),
+            complete: true,
+            original_len: prepared.body.len(),
+        };
+        replay.response_status = Some(status);
+        replay.response_headers = headers;
+        // the length of a cut answer is not known. the stored length is the
+        // part that was kept.
+        replay.response_body = CapturedBody {
+            original_len: body.len(),
+            bytes: body,
+            complete: !cut,
+        };
+        replay.duration_ms = started.elapsed().as_millis() as u64;
+        replay.source = "replay".into();
+        traffic.insert(replay.clone())?;
+        traffic
+            .get(replay.id)
+            .ok_or(HttpClientError::Capture(TrafficError::Replay(
+                "the replayed exchange was not stored".into(),
+            )))
+    }
+}
+
 async fn bounded_body(
     response: reqwest::Response,
     limit: usize,

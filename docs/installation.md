@@ -230,6 +230,31 @@ a direction can wait for an answer when the request that held it can no longer b
 
 choose **cancel direction** to end it. `acedia task direction <task-id> <intent-id> --cancel` does the same. a direction whose question can still be answered is not cancelled this way: the command and the button refuse it, and the question is answered in review as described above.
 
+## replaying a recorded exchange
+
+a recorded exchange can be sent again, as it was recorded or with edits. in the desktop open the traffic panel, select an exchange and choose **replay**. the request runs on its own thread, so the window keeps drawing, and the outcome appears above the list. on the command line:
+
+```sh
+acedia --home /path/to/copy task replay <exchange-id>
+acedia --home /path/to/copy task replay <exchange-id> --method POST \
+  --header 'content-type: application/json' --body '{"review":"fixture"}'
+```
+
+without an option the exchange is sent as it was recorded. an option you give replaces that part; a part you leave out keeps its recorded value. the new exchange is stored under the one it came from and marked as a replay.
+
+the request passes the gate of every other request of the task before any connection is opened. the exchange must belong to an authorized task, and its target must match a scope rule of that task. otherwise nothing is sent and the reason is shown. an exchange that belongs to no task cannot be replayed.
+
+the request is checked before it is sent, and refused with a reason when:
+
+- the method is missing, is `connect`, or the address is not an absolute http or https address, has no host, or carries user information;
+- the body is over 8 mib, or there are more than 200 headers;
+- a header name is not valid, a header value contains a line break, or the request asks for a protocol upgrade;
+- the `host` header differs from the host of the address. edit the address instead.
+
+headers that describe one hop, and framing the transport computes again such as `content-length` and `transfer-encoding`, are not sent. a header named in `connection` is not sent either. redirects are not followed, no cookie is kept and compression is not negotiated, so the request goes out as it was edited. an answer over 2 mib is cut and stored as incomplete.
+
+acedia sends a replay directly and records it in the traffic book. it does not pass the capture proxy, so the proxy's rewrite rules are never applied to a replay. `--apply-rules` is refused for that reason.
+
 ## reviewing tool activity
 
 if a receipt could not be saved, stop and check what the tool already changed. a missing receipt does not mean the action failed. on a stopped copy with schema 3, read the summaries without opening the workspace, loading keys, running migrations or retrying pending writes:

@@ -23,7 +23,9 @@ pub use acedia_net::rewrite::{
     Phase as RewritePhase, Rule as RewriteRule, TraceLine,
 };
 use acedia_net::socks5::Socks5Server;
+pub use acedia_net::traffic::CapturedBody;
 use acedia_net::traffic::TrafficError;
+pub use acedia_net::{Exchange, ReplayHeader, ReplayRequest};
 use acedia_net::{
     ExecutionBackend, ProxySupervisor, RecordingProxy, ScopedHttpClient, TrafficBook,
 };
@@ -524,6 +526,88 @@ impl AppRuntime {
             }),
         )?;
         Ok(result)
+    }
+
+    /// re-sends a stored exchange, as it was recorded or as an operator
+    /// edited it. the target is checked against the scope of the task that
+    /// owns the exchange before any connection is opened. an exchange that
+    /// belongs to no task is not replayed: nothing then says what it may
+    /// contact.
+    /// one stored exchange, as the traffic book shows it: header values that
+    /// could carry a credential are sealed.
+    pub fn exchange(&self, id: Id) -> Option<acedia_net::Exchange> {
+        self.runtime()
+            .traffic
+            .as_ref()
+            .and_then(|traffic| traffic.get(id))
+    }
+
+    pub async fn replay_traffic(
+        &self,
+        parent: Id,
+        edited: Option<acedia_net::ReplayRequest>,
+    ) -> Result<acedia_net::Exchange, RuntimeError> {
+        use acedia_net::http_client::HttpClientError;
+        if edited.as_ref().is_some_and(|request| request.apply_rules) {
+            return Err(RuntimeError::Message(
+                "acedia does not apply the capture proxy's rewrite rules to a replay. send the request without them"
+                    .into(),
+            ));
+        }
+        let traffic = self
+            .runtime()
+            .traffic
+            .clone()
+            .ok_or_else(|| RuntimeError::Message("traffic capture is not configured".into()))?;
+        let http = self.runtime().http.clone().ok_or_else(|| {
+            RuntimeError::Message("the scoped http client is not configured".into())
+        })?;
+        let stored = traffic
+            .get(parent)
+            .ok_or_else(|| RuntimeError::Message("unknown exchange".into()))?;
+        let task_id = stored.task_id.ok_or_else(|| {
+            RuntimeError::Message(
+                "the exchange belongs to no task, so no scope authorizes a replay".into(),
+            )
+        })?;
+        let task = self
+            .workspace
+            .read()
+            .tasks
+            .get(&task_id)
+            .cloned()
+            .ok_or_else(|| RuntimeError::Message("unknown task".into()))?;
+        let prepared = match edited {
+            Some(request) => Some(
+                acedia_net::replay::prepare(&request)
+                    .map_err(|error| RuntimeError::Message(error.to_string()))?,
+            ),
+            None => None,
+        };
+        // the request passes the gate of every other request of the task
+        // before any connection is opened.
+        let replayed = http
+            .replay(&task, parent, prepared.as_ref(), &traffic)
+            .await
+            .map_err(|error| match error {
+                HttpClientError::UnassociatedTask => RuntimeError::Message(
+                    "task is not explicitly authorized for outbound network requests".into(),
+                ),
+                HttpClientError::Egress(_) => {
+                    RuntimeError::Message("target is not authorized for replay".into())
+                }
+                other => RuntimeError::Message(other.to_string()),
+            })?;
+        self.database.audit(
+            "operator",
+            "traffic_replayed",
+            &serde_json::json!({
+                "exchange": parent,
+                "replay": replayed.id,
+                "status": replayed.response_status,
+            }),
+        )?;
+        Ok(replayed)
     }
 
     /// exports the recorded exchanges of one task, or of every task, as har

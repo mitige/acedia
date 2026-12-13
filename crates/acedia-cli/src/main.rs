@@ -2,8 +2,8 @@
 
 mod citations;
 
-use acedia_core::Database;
 use acedia_core::ScopeRule;
+use acedia_core::{Database, Id};
 use acedia_llm::{
     CompletionRequest, EnvironmentCredentials, HttpTransport, Message, Pool, Profile, ProviderKind,
     SecretRef,
@@ -357,6 +357,22 @@ enum TaskCommand {
     Rules,
     #[command(about = "allow one simple command persistently")]
     Allow { argv: Vec<String> },
+    #[command(about = "re-send a recorded exchange, as it was or with edits")]
+    Replay {
+        traffic_id: Id,
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        /// a request header to send, written as `name: value`; repeatable
+        #[arg(long = "header")]
+        headers: Vec<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// ask for the capture proxy's rewrite rules to be applied. acedia refuses this
+        #[arg(long)]
+        apply_rules: bool,
+    },
 }
 
 fn data_home(cli: &Cli) -> PathBuf {
@@ -814,6 +830,62 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
             for (index, rule) in runtime.intercept_rules().iter().enumerate() {
                 println!("{}\t{:?}\t{}", index, rule.effect, rule.expression);
             }
+        }
+        TaskCommand::Replay {
+            traffic_id,
+            method,
+            url,
+            headers,
+            body,
+            apply_rules,
+        } => {
+            // with no edit, the exchange is sent as it was recorded. the rewrite
+            // flag counts as an edit: it is refused, never ignored.
+            let edited = if method.is_none()
+                && url.is_none()
+                && headers.is_empty()
+                && body.is_none()
+                && !apply_rules
+            {
+                None
+            } else {
+                let mut parsed = Vec::new();
+                for header in &headers {
+                    let Some((name, value)) = header.split_once(':') else {
+                        bail!("write a header as 'name: value'");
+                    };
+                    if name.trim().is_empty() {
+                        bail!("a header needs a name");
+                    }
+                    parsed.push(acedia_runtime::ReplayHeader {
+                        name: name.trim().to_owned(),
+                        value: value.trim().to_owned(),
+                    });
+                }
+                let runtime = runtime.clone();
+                let stored = runtime
+                    .exchange(traffic_id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown exchange"))?;
+                Some(acedia_runtime::ReplayRequest {
+                    method: method.unwrap_or(stored.method),
+                    url: url.unwrap_or(stored.url),
+                    headers: parsed,
+                    body: body
+                        .map(String::into_bytes)
+                        .unwrap_or(stored.request_body.bytes),
+                    apply_rules,
+                })
+            };
+            let replayed = tokio::runtime::Runtime::new()?
+                .block_on(runtime.replay_traffic(traffic_id, edited))?;
+            println!(
+                "replayed {}\tstatus {}\t{} bytes",
+                replayed.id,
+                replayed
+                    .response_status
+                    .map_or_else(|| "none".to_owned(), |s| s.to_string()),
+                replayed.response_body.bytes.len()
+            );
         }
         TaskCommand::Allow { argv } => {
             // every word is checked and a denylisted program is refused with

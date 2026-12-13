@@ -2,15 +2,15 @@
 //! the local laboratory: loopback-only fixtures for traffic tests. nothing in
 //! this file resolves or contacts a third-party target.
 
-use acedia_core::guard::GateDecision;
 use acedia_core::{ScopeRule, SecretBox, Task, TaskPhase};
 use acedia_net::Socks5Config;
 use acedia_net::StreamDirection;
 use acedia_net::access::TokenBook;
 use acedia_net::ca::CertificateAuthority;
+use acedia_net::http_client::HttpClientError;
 use acedia_net::noise::{NoiseGovernor, NoiseProfile};
 use acedia_net::socks5::Socks5Server;
-use acedia_net::traffic::{BODY_PREVIEW_LIMIT, TrafficError};
+use acedia_net::traffic::BODY_PREVIEW_LIMIT;
 use acedia_net::{HttpRequest, RecordingProxy, ScopedHttpClient, TrafficBook};
 use base64::Engine as _;
 use std::net::SocketAddr;
@@ -69,6 +69,12 @@ impl LabServer {
                         "200 OK",
                         "Content-Type: text/plain\r\n".to_owned(),
                         vec![b'x'; BODY_PREVIEW_LIMIT + 4096],
+                    ),
+                    "/huge" => (
+                        "200 OK",
+                        "Content-Type: text/plain\r\n".to_owned(),
+                        // longer than a replay may return, to exercise the cut.
+                        vec![b'h'; acedia_net::MAX_REPLAY_RESPONSE + 4096],
                     ),
                     _ => (
                         "200 OK",
@@ -191,6 +197,13 @@ fn task() -> Task {
     task
 }
 
+/// the same task without authorization: nothing may be sent in its name.
+fn unauthorized() -> Task {
+    let mut task = task();
+    task.authorized = false;
+    task
+}
+
 #[tokio::test]
 async fn complete_http_recording_round_trip() {
     let lab = LabServer::start().await;
@@ -252,14 +265,106 @@ async fn complete_http_recording_round_trip() {
     assert_eq!(large.response_body.original_len, BODY_PREVIEW_LIMIT + 4096);
 
     // replay is operator-gated: a refused decision opens no connection.
-    let denied = traffic.replay(health.id, |_| GateDecision::Deny).await;
-    assert!(matches!(denied, Err(TrafficError::ScopeDenied)));
+    let denied = client
+        .replay(&unauthorized(), health.id, None, &traffic)
+        .await;
+    assert!(matches!(denied, Err(HttpClientError::UnassociatedTask)));
     assert_eq!(traffic.list().len(), 3);
+
+    // an operator-edited replay goes out as edited. framing and hop-by-hop
+    // headers are not sent. the exchange is recorded under the one it was
+    // edited from.
+    let edited = acedia_net::ReplayRequest {
+        method: "POST".into(),
+        url: lab.url("/health"),
+        headers: vec![
+            acedia_net::ReplayHeader {
+                name: "X-Replay".into(),
+                value: "edited".into(),
+            },
+            acedia_net::ReplayHeader {
+                name: "Content-Length".into(),
+                value: "9999".into(),
+            },
+            acedia_net::ReplayHeader {
+                name: "Connection".into(),
+                value: "close, X-Hop".into(),
+            },
+            acedia_net::ReplayHeader {
+                name: "X-Hop".into(),
+                value: "drop".into(),
+            },
+        ],
+        body: b"{}".to_vec(),
+        apply_rules: false,
+    };
+    let prepared = acedia_net::replay::prepare(&edited).unwrap();
+    let before = lab.requests();
+    let replayed = client
+        .replay(&task(), health.id, Some(&prepared), &traffic)
+        .await
+        .unwrap();
+    assert!(lab.requests() > before);
+    assert_eq!(replayed.source, "replay");
+    assert_eq!(replayed.parent_id, Some(health.id));
+    assert_eq!(replayed.method, "POST");
+    assert_eq!(replayed.response_status, Some(200));
+    assert_eq!(replayed.request_body.bytes, b"{}");
+    let sent: Vec<&str> = replayed
+        .request_headers
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(
+        sent.iter()
+            .any(|name| name.eq_ignore_ascii_case("x-replay"))
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("content-length"))
+    );
+    assert!(!sent.iter().any(|name| name.eq_ignore_ascii_case("x-hop")));
+    assert_eq!(traffic.list().len(), 4);
+    // a redirect is not followed.
+    let redirect = acedia_net::replay::prepare(&acedia_net::ReplayRequest {
+        method: "GET".into(),
+        url: lab.url("/redirect"),
+        headers: Vec::new(),
+        body: Vec::new(),
+        apply_rules: false,
+    })
+    .unwrap();
+    let replayed = client
+        .replay(&task(), large.id, Some(&redirect), &traffic)
+        .await
+        .unwrap();
+    assert_eq!(replayed.response_status, Some(302));
+    assert_eq!(traffic.list().len(), 5);
+    // an answer over the limit is cut and marked as cut.
+    let huge = acedia_net::replay::prepare(&acedia_net::ReplayRequest {
+        method: "GET".into(),
+        url: lab.url("/huge"),
+        headers: Vec::new(),
+        body: Vec::new(),
+        apply_rules: false,
+    })
+    .unwrap();
+    let replayed = client
+        .replay(&task(), large.id, Some(&huge), &traffic)
+        .await
+        .unwrap();
+    assert!(!replayed.response_body.complete);
+    assert_eq!(
+        replayed.response_body.bytes.len(),
+        acedia_net::MAX_REPLAY_RESPONSE
+    );
+    assert_eq!(traffic.list().len(), 6);
 
     // the sealed archive reloads with the same bytes.
     let root = directory.path().join("captures");
     let (reloaded, loaded, rejected) = TrafficBook::open(&root, SecretBox::new([11; 32])).unwrap();
-    assert_eq!((loaded, rejected), (3, 0));
+    assert_eq!((loaded, rejected), (6, 0));
     let restored = reloaded.get(health.id).unwrap();
     assert_eq!(restored.response_body.bytes, health.response_body.bytes);
     assert!(

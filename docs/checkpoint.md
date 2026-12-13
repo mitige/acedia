@@ -1,8 +1,24 @@
-# checkpoint: the proof of a cors claim
+# checkpoint: replaying a recorded exchange
 
-the working tree is based on `d259af5`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `9cc0121`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## replaying a recorded exchange
+
+a recorded exchange could be sent again only as it was, through a client built for that one call. four header names were skipped, nothing bounded the request or the answer, and no operator, command or tool could reach the function. only a test called it. the [replay module](<../crates/acedia-net/src/replay.rs>) now follows the reference application.
+
+- **an operator can edit the request.** the method, the address, the headers and the body can be changed. a part that is left out keeps its recorded value.
+- **the request is checked before anything is sent.** the method must be set and cannot be `connect`. the address must be absolute http or https, with a host and without user information. the body may be at most 8 mib, and there may be at most 200 headers. a header name must be valid and a header value may not contain a line break. a protocol upgrade is refused. a `host` header may only repeat the host of the address, because another host would contact or record a different machine than the address names.
+- **what is not sent.** headers that describe one hop, framing the transport computes again such as `content-length`, and any header named in `connection`. redirects are not followed, no cookie is kept and compression is not negotiated, so the request goes out as it was edited. an answer over 2 mib is cut and stored as incomplete.
+- **one gate for every request.** the first version of this work checked the scope of the task on its own. it was replaced: a replay now goes through the [scoped client](<../crates/acedia-net/src/http_client.rs>), which checks authorization, scope, the target gate, the resolved addresses and the pin of the host exactly as it does for an agent's request. a refused replay opens no connection.
+- **where to reach it.** the traffic panel has a **replay** button for the selected exchange. the request runs on its own thread, so the window keeps drawing. `acedia task replay` does the same with optional `--method`, `--url`, `--header` and `--body`. each replay is stored under the exchange it came from and has an audit row.
+
+**what was observed.** [five tests](<../crates/acedia-net/src/replay.rs>) cover each rule of the preparation. [the loopback test](<../crates/acedia-net/tests/local_lab.rs>) replayed an edited request against the local laboratory and saw its framing headers left out, a redirect not followed and a long answer cut. [a runtime test](<../crates/acedia-runtime/src/tests/desk.rs>), [a command line test](<../crates/acedia-cli/tests/desk.rs>) and [a desktop test](<../crates/acedia-ui/src/host/selection_tests.rs>) each sent a replay to a loopback listener and saw what arrived. each then asked for a target outside every rule and saw nothing sent.
+
+four things were caught by tests during this work. the command treated the rewrite flag on its own as no edit, and sent the request instead of refusing it. the replay button carried the id of the first row of the list, not of the exchange the operator had selected. it read that row before the panel's check for an empty list. and three times a test named a target as outside the scope when a rule of the task or its company allowed it. each test was corrected to use a name under a reserved domain, which no rule allows and which could not resolve if the gate failed.
+
+**what is still different from the reference.** a replay is sent directly and recorded in the traffic book. it does not pass the capture proxy, so the proxy's rewrite rules are never applied to it: there is no nonce that bypasses them, and a request for the rules to be applied is refused with that reason. no agent tool requests a replay. [u063](<feature-inventory.md>) stays in progress and records this.
 
 ## the proof of a cors claim
 
@@ -257,7 +273,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 435 tests passed with no failures or ignores: 83 core, 62 network, 7 local laboratory, 13 integrations, 20 standalone llm, 75 agent, 69 runtime, 77 ui, 10 cli integration and 19 verifier tests. all 428 from the previous checkpoint still passed, with seven additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 443 tests passed with no failures or ignores: 83 core, 67 network, 7 local laboratory, 13 integrations, 20 standalone llm, 75 agent, 70 runtime, 78 ui, 11 cli integration and 19 verifier tests. all 435 from the previous checkpoint still passed, with eight additions. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -297,7 +313,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 510 references in its rows, up from 503, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 534 matched passing test names by suffix, including repeated references and tests of explicit refusal. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 519 references in its rows, up from 510, and 24 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 543 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -322,7 +338,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes, none of which changed. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `91f9a179ed9ef16ada76b830804828bbbfc66fdd486a559e6b0abc5d6185e188`. the llm and verifier hashes did not change. the installer repeated the same 435 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the traffic scene changed because the panel has a replay button. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `ff727fed6580823f6ddc8d3c955ebb35bc344547de8e0aa727d9c6bf798e7376`. the llm and verifier hashes did not change. the installer repeated the same 443 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the proof of a cors claim
+
+the earlier verification compared the same twelve rune scenes, none of which changed. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `91f9a179ed9ef16ada76b830804828bbbfc66fdd486a559e6b0abc5d6185e188`. the installer repeated 435 tests before copying binaries.
 
 ## previous installation: the chain of models, its priorities and its breakers
 
