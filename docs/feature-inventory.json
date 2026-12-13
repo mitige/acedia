@@ -503,12 +503,20 @@
       "behavior": "Records positive, negative, ruled-out and follow-up test outcomes with gaps.",
       "invariants": "`no_issue_found` needs evidence; `ruled_out`/`not_applicable` need reason; missing metadata remains a visible gap, never a clean verdict. Route-exhaustion claims additionally require full discovery artifact.",
       "integrations": "`record_coverage`, coverage report, task coverage flag.",
-      "acedia": "crates/acedia-core/src/model.rs",
-      "state": "in_progress",
+      "acedia": "crates/acedia-core/src/coverage.rs",
+      "state": "implemented",
       "verification": [
+        "acedia_core::coverage::tests::every_open_item_is_listed_and_an_unexamined_asset_comes_first",
+        "acedia_core::coverage::tests::a_follow_up_stays_open_until_a_later_verdict_closes_it",
+        "acedia_core::coverage::tests::findings_are_counted_per_asset_and_close_nothing",
+        "acedia_core::coverage::tests::only_a_run_that_ended_on_its_own_can_be_complete",
+        "acedia_agent::runtime::tests::coverage_report_lists_every_open_item_and_never_calls_a_target_clean",
+        "cli_shows_the_coverage_ledger_of_a_task",
+        "acedia_ui::host::selection_tests::the_assets_panel_shows_how_much_of_the_scope_was_examined",
         "acedia_agent::runtime::tests::goals_assets_coverage_and_scope_requests_keep_their_contracts"
       ],
-      "remaining": "coverage entries keep tested, no_issue_found, ruled_out, not_applicable and follow_up distinct with reason and evidence rules; the coverage report, gaps surface and task coverage flag are missing"
+      "remaining": null,
+      "note": "acedia records a verdict per asset, where the reference records one per surface and risk class. the rules for gaps and for completeness are the same. the reference also demands a full discovery artifact before a claim of route exhaustion. acedia has no such claim, so nothing in it can be exhausted in that sense"
     },
     {
       "id": "U035",

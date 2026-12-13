@@ -1831,6 +1831,12 @@ impl Workspace {
         id
     }
 
+    /// the coverage ledger of a task, built again from its recorded verdicts
+    /// each time it is read. `None` when the task does not exist.
+    pub fn coverage_ledger(&self, task_id: Id) -> Option<crate::coverage::CoverageLedger> {
+        crate::coverage::CoverageLedger::build(self, task_id)
+    }
+
     pub fn coverage_of(&self, task_id: Id) -> Vec<&CoverageEntry> {
         self.coverage
             .values()

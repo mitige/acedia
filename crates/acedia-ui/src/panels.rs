@@ -1617,6 +1617,28 @@ fn assets<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
         .gap(9.0)
         .child(row().gap(5.0).flex_wrap().child(add_scope))
         .child(hairline(theme));
+    // how much of the scope was examined and what is still open. the line
+    // is built again from the recorded verdicts each time it is drawn, and
+    // it never says that a target is clean.
+    if let Some(task) = task_id
+        && let Some(ledger) = state.project.coverage_ledger(task)
+    {
+        content = content.child(key_value("coverage", &ledger.summary(), theme));
+        if ledger.covered {
+            content = content.child(body_text(&ledger.completeness.caveat, theme));
+        }
+        // each open item names the asset it is about.
+        for gap in ledger.gaps.iter().take(8) {
+            let value = state
+                .project
+                .assets
+                .get(&gap.asset_id)
+                // the same label as the asset row: no query and no credential.
+                .map(|asset| lc(asset_label(&asset.value)))
+                .unwrap_or_default();
+            content = content.child(key_value(gap.kind.as_str(), &value, theme));
+        }
+    }
     if state.scope_form.form.open {
         content = content.child(forms::scope_form::<S>(state, theme));
     }

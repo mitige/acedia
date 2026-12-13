@@ -386,6 +386,10 @@ enum TaskCommand {
     Rules,
     #[command(about = "allow one simple command persistently")]
     Allow { argv: Vec<String> },
+    #[command(
+        about = "show which assets of a task were examined, what is open and whether the run was complete"
+    )]
+    Coverage { task_id: Id },
     #[command(about = "show why a task ended, what it produced and the lessons it kept")]
     Outcome { task_id: Id },
     #[command(about = "re-send a recorded exchange, as it was or with edits")]
@@ -932,6 +936,41 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
         TaskCommand::Rules => {
             for (index, rule) in runtime.intercept_rules().iter().enumerate() {
                 println!("{}\t{:?}\t{}", index, rule.effect, rule.expression);
+            }
+        }
+        TaskCommand::Coverage { task_id } => {
+            let ledger = runtime
+                .coverage_ledger(task_id)
+                .ok_or_else(|| anyhow::anyhow!("unknown task"))?;
+            println!("{}", ledger.summary());
+            println!("{}", ledger.completeness.caveat);
+            let mut counts: Vec<(&str, usize)> = Vec::new();
+            for (outcome, count) in ledger.by_outcome() {
+                counts.push((outcome, count));
+            }
+            if counts.is_empty() {
+                println!("verdicts: none");
+            } else {
+                println!(
+                    "verdicts: {}",
+                    counts
+                        .iter()
+                        .map(|(outcome, count)| format!("{outcome} {count}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            println!(
+                "findings: {}",
+                ledger.findings_by_asset.values().sum::<usize>()
+            );
+            // each open item names its asset.
+            for gap in &ledger.gaps {
+                let value = runtime
+                    .asset(gap.asset_id)
+                    .map(|asset| asset.value)
+                    .unwrap_or_default();
+                println!("{}\t{}", gap.kind, value);
             }
         }
         TaskCommand::Outcome { task_id } => {

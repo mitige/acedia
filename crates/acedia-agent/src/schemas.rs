@@ -101,7 +101,7 @@ pub fn parameters(name: &str) -> Value {
             "status": choice(&["draft", "suspected", "verified", "fixed", "false_positive", "retest_failed"], "filter by status"),
             "limit": number("maximum findings, default 50"),
         })),
-        "list_planning_continuations" => object(json!({}), &[]),
+        "list_planning_continuations" | "coverage_report" => object(json!({}), &[]),
         "list_untested_assets" => optional(json!({
             "limit": number("maximum assets"),
         })),

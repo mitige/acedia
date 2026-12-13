@@ -878,6 +878,37 @@ pub(crate) fn list_assets(
         .collect::<Vec<_>>())))
 }
 
+/// the coverage ledger of the task: every verdict, every open item and
+/// whether the run was complete. asset values are target text, so the answer
+/// is framed as data.
+pub(crate) fn coverage_report(
+    runtime: &ToolRuntime,
+    ctx: &ToolContext,
+    _args: &Value,
+) -> Result<HandlerOutput, ToolError> {
+    let workspace = runtime.workspace.read();
+    let ledger = workspace
+        .coverage_ledger(ctx.task_id)
+        .ok_or_else(|| ToolError::NotAuthorized("unknown task".into()))?;
+    let names: Vec<Value> = ledger
+        .entries
+        .iter()
+        .map(|entry| entry.asset_id)
+        .chain(ledger.unexamined.iter().copied())
+        .filter_map(|id| {
+            workspace
+                .assets
+                .get(&id)
+                .map(|asset| json!({"id": id, "value": asset.value}))
+        })
+        .collect();
+    let mut reply =
+        serde_json::to_value(&ledger).map_err(|error| ToolError::Failed(error.to_string()))?;
+    reply["assets"] = json!(names);
+    reply["summary"] = json!(ledger.summary());
+    Ok(HandlerOutput::untrusted(reply))
+}
+
 pub(crate) fn list_untested_assets(
     runtime: &ToolRuntime,
     ctx: &ToolContext,

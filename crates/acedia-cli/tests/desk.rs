@@ -1005,3 +1005,106 @@ fn cli_shows_what_each_model_call_sent_by_size_and_can_stop_measuring() {
     settings(&["telemetry"], false);
     settings(&["telemetry", "--on", "--off"], false);
 }
+
+#[test]
+fn cli_shows_the_coverage_ledger_of_a_task() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let task = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"task"), args].concat(), success)
+    };
+    let created = task(
+        &[
+            "new",
+            "--title",
+            "coverage fixture",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--allow",
+            "app.fixture.test",
+            "--authorized",
+        ],
+        true,
+    );
+    let task_id: acedia_core::Id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = task_id.to_string();
+    // a task that is running has examined nothing.
+    let shown = task(&["coverage", &id], true);
+    assert!(
+        shown.starts_with("coverage: 0 of 2 assets examined, 2 open, run in_progress"),
+        "{shown}"
+    );
+    assert!(shown.contains("incomplete scan (in progress)"), "{shown}");
+    assert!(shown.contains("verdicts: none") && shown.contains("findings: 0"));
+    assert_eq!(shown.matches("unrecorded_asset").count(), 2, "{shown}");
+    assert!(shown.contains("unrecorded_asset\t127.0.0.1"), "{shown}");
+    assert!(
+        shown.contains("unrecorded_asset\tapp.fixture.test"),
+        "{shown}"
+    );
+    // the engine records verdicts in another process of the same home.
+    {
+        let transport = std::sync::Arc::new(acedia_llm::MockTransport::default());
+        let app = acedia_runtime::AppRuntime::open_with(home, transport).unwrap();
+        let address = app
+            .workspace
+            .read()
+            .assets
+            .values()
+            .find(|asset| asset.value == "127.0.0.1")
+            .unwrap()
+            .id;
+        let mut workspace = app.workspace.write();
+        workspace.tasks.get_mut(&task_id).unwrap().phase = acedia_core::TaskPhase::Done;
+        let entry = acedia_core::model::CoverageEntry {
+            id: acedia_core::Id::new_v4(),
+            task_id,
+            asset_id: address,
+            node_id: acedia_core::Id::new_v4(),
+            outcome: acedia_core::model::CoverageOutcome::NoIssueFound,
+            reason: String::new(),
+            evidence: "the status route answered 404".into(),
+            at: 1,
+        };
+        workspace.coverage.insert(entry.id, entry);
+        drop(workspace);
+        app.save("operator", "fixture").unwrap();
+    }
+    let shown = task(&["coverage", &id], true);
+    assert!(
+        shown.starts_with("coverage: 1 of 2 assets examined, 1 open, run complete"),
+        "{shown}"
+    );
+    assert!(shown.contains("verdicts: no_issue_found 1"), "{shown}");
+    assert!(shown.contains("the run ended on its own"), "{shown}");
+    assert_eq!(shown.matches("unrecorded_asset").count(), 1, "{shown}");
+    assert!(!shown.contains("unrecorded_asset\t127.0.0.1"), "{shown}");
+    // the task is not covered while an asset was never examined.
+    assert!(!shown.contains(". covered"), "{shown}");
+    task(&["coverage", &acedia_core::Id::new_v4().to_string()], false);
+}

@@ -3,6 +3,7 @@
 
 pub mod assets_query;
 pub mod cors;
+pub mod coverage;
 pub mod evidence;
 pub mod guard;
 pub mod hypothesis;

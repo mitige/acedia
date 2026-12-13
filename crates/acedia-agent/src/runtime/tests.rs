@@ -2368,3 +2368,129 @@ async fn list_assets_searches_with_an_expression_of_the_asset_language() {
     // the worker could not have used another path: the tool reads only.
     assert!(!found.changed);
 }
+
+#[tokio::test]
+async fn coverage_report_lists_every_open_item_and_never_calls_a_target_clean() {
+    use acedia_core::model::{Asset, AssetKind, CoverageEntry, CoverageOutcome};
+    let fixture = Fixture::new();
+    let task = fixture.task_id;
+    let (company, first) = {
+        let workspace = fixture.workspace.read();
+        (
+            workspace.tasks[&task].company_id,
+            workspace.assets.values().next().unwrap().id,
+        )
+    };
+    let (second, third) = {
+        let mut workspace = fixture.workspace.write();
+        let second = workspace
+            .insert_asset(Asset::new(
+                company,
+                AssetKind::Subdomain,
+                "app.fixture.test",
+                None,
+            ))
+            .0;
+        let third = workspace
+            .insert_asset(Asset::new(company, AssetKind::Ip, "127.0.0.9", None))
+            .0;
+        // a verdict from an earlier build that lacks its evidence.
+        let id = Id::new_v4();
+        workspace.coverage.insert(
+            id,
+            CoverageEntry {
+                id,
+                task_id: task,
+                asset_id: third,
+                node_id: Id::new_v4(),
+                outcome: CoverageOutcome::NoIssueFound,
+                reason: String::new(),
+                evidence: String::new(),
+                at: 1,
+            },
+        );
+        (second, third)
+    };
+    let worker = fixture.worker();
+    // a follow-up is recorded through the tool.
+    let recorded = fixture
+        .call(
+            &worker,
+            "record_coverage",
+            json!({"asset_id": second, "outcome": "follow_up", "reason": "the form needs a session"}),
+        )
+        .await;
+    assert!(recorded.ok, "{}", recorded.output);
+    // a run in progress is never complete.
+    let report = fixture.call(&worker, "coverage_report", json!({})).await;
+    assert!(report.ok && !report.changed, "{}", report.output);
+    // asset values are target text: the answer is framed as data.
+    assert!(
+        report.output.starts_with("<untrusted_output_"),
+        "{}",
+        report.output
+    );
+    let ledger = data(&report.output);
+    assert_eq!(
+        ledger["summary"],
+        "coverage: 2 of 3 assets examined, 3 open, run in_progress"
+    );
+    assert_eq!(ledger["completeness"]["state"], "in_progress");
+    assert_eq!(ledger["completeness"]["complete"], false);
+    assert!(
+        ledger["completeness"]["caveat"]
+            .as_str()
+            .unwrap()
+            .contains("does not mean the target is clean")
+    );
+    assert_eq!(ledger["covered"], false);
+    let gaps: Vec<(String, String)> = ledger["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|gap| {
+            (
+                gap["kind"].as_str().unwrap().to_owned(),
+                gap["asset_id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    // the asset with no verdict comes first, then the open verdicts.
+    assert_eq!(
+        gaps,
+        [
+            ("unrecorded_asset".to_owned(), first.to_string()),
+            ("missing_evidence".to_owned(), third.to_string()),
+            ("needs_follow_up".to_owned(), second.to_string()),
+        ]
+    );
+    let names: Vec<(String, String)> = ledger["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|asset| {
+            (
+                asset["id"].as_str().unwrap().to_owned(),
+                asset["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (third.to_string(), "127.0.0.9".to_owned()),
+            (second.to_string(), "app.fixture.test".to_owned()),
+            (first.to_string(), "localhost".to_owned()),
+        ]
+    );
+    // the ledger is read only: nothing was recorded by the report.
+    assert_eq!(fixture.workspace.read().coverage.len(), 2);
+    // the planner reads the same report.
+    let planner = fixture.planner();
+    assert!(
+        fixture
+            .call(&planner, "coverage_report", json!({}))
+            .await
+            .ok
+    );
+}

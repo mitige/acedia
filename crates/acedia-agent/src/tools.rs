@@ -234,6 +234,12 @@ impl ToolCatalog {
                 false,
             ),
             (
+                "coverage_report",
+                "read the coverage ledger of the task: every verdict on an asset, the open items, and whether the run was complete",
+                &[Planner, Worker, MainAgent][..],
+                true,
+            ),
+            (
                 "close_task",
                 "in a closing round, record a short summary of the work and the lessons it taught",
                 &[Planner][..],

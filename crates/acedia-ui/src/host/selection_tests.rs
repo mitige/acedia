@@ -1143,6 +1143,22 @@ fn the_assets_panel_searches_with_an_expression_and_shows_a_broken_one() {
         domain.attributes.insert("port".into(), "8443".into());
         workspace.insert_asset(domain);
         workspace.insert_asset(Asset::new(company, AssetKind::Ip, "127.0.0.9", None));
+        // both assets carry a verdict, so the coverage list under the
+        // search names no open item. the search is what this test is about.
+        let assets: Vec<_> = workspace.assets.values().map(|asset| asset.id).collect();
+        for asset_id in assets {
+            let entry = acedia_core::model::CoverageEntry {
+                id: acedia_core::Id::new_v4(),
+                task_id: f.first,
+                asset_id,
+                node_id: acedia_core::Id::new_v4(),
+                outcome: acedia_core::model::CoverageOutcome::Tested,
+                reason: String::new(),
+                evidence: String::new(),
+                at: 1,
+            };
+            workspace.coverage.insert(entry.id, entry);
+        }
     }
     f.app.save("operator", "fixture").unwrap();
     f.shell.update(|desktop, _| desktop.sync_from_runtime());
@@ -1247,6 +1263,54 @@ fn the_models_panel_shows_how_large_a_call_to_each_profile_was() {
     // measurement can be switched off on the runtime the panel reads.
     f.app.set_context_telemetry(false).unwrap();
     assert!(!f.app.context_telemetry());
+}
+
+#[test]
+fn the_assets_panel_shows_how_much_of_the_scope_was_examined() {
+    use acedia_core::model::{Asset, AssetKind, CoverageEntry, CoverageOutcome};
+    let mut f = fixture(TaskPhase::Ready);
+    let company = f.app.workspace.read().tasks[&f.first].company_id;
+    let address = f
+        .app
+        .workspace
+        .write()
+        .insert_asset(Asset::new(company, AssetKind::Ip, "127.0.0.9", None))
+        .0;
+    // an earlier build recorded a verdict that lacks its evidence.
+    {
+        let mut workspace = f.app.workspace.write();
+        let entry = CoverageEntry {
+            id: acedia_core::Id::new_v4(),
+            task_id: f.first,
+            asset_id: address,
+            node_id: acedia_core::Id::new_v4(),
+            outcome: CoverageOutcome::NoIssueFound,
+            reason: String::new(),
+            evidence: String::new(),
+            at: 1,
+        };
+        workspace.coverage.insert(entry.id, entry);
+    }
+    f.app.save("operator", "fixture").unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.click("ws-3");
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("coverage: 1 of 1 assets examined, 1 open, run in_progress"),
+        "{shown}"
+    );
+    // a missing piece of evidence is named, and nothing is called clean.
+    assert!(shown.contains("missing_evidence"), "{shown}");
+    assert!(!shown.contains("covered"), "{shown}");
+    // another task has its own ledger.
+    f.click("ws-0");
+    f.click(&format!("task-{}", f.second));
+    f.click("ws-3");
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("coverage: 0 of 0 assets examined, 0 open, run in_progress"),
+        "{shown}"
+    );
 }
 
 #[test]

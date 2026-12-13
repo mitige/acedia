@@ -905,6 +905,17 @@ impl AppRuntime {
         .map_err(|error| RuntimeError::Message(error.to_string()))
     }
 
+    /// one asset as it is stored.
+    pub fn asset(&self, id: Id) -> Option<acedia_core::model::Asset> {
+        self.workspace.read().assets.get(&id).cloned()
+    }
+
+    /// the coverage ledger of a task: every verdict on an asset of its scope,
+    /// the open items, and whether the run was complete.
+    pub fn coverage_ledger(&self, task_id: Id) -> Option<acedia_core::coverage::CoverageLedger> {
+        self.workspace.read().coverage_ledger(task_id)
+    }
+
     /// the newest outcome a task settled with, when it settled.
     pub fn outcome(&self, task_id: Id) -> Option<acedia_core::TaskOutcome> {
         self.workspace.read().latest_outcome(task_id).cloned()

@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 8 are `implemented` (u047, u055, u076, u083, u099, u102, u123 and u126), 97 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 9 are `implemented` (u034, u047, u055, u076, u083, u099, u102, u123 and u126), 96 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ of 142 source-backed rows, 8 are `implemented` (u047, u055, u076, u083, u099, u1
 | U031 | `agent/budget.go`, `server/engine_budget.go` | `crates/acedia-core/src/model.rs` | in_progress |
 | U032 | `agent/taskclock.go`, `server/engine.go` (settlement/endgame)` | `crates/acedia-agent/src/engine.rs` | in_progress |
 | U033 | `agent/planner_progress.go`, `agent/planner_focus.go`, `db/planner_progress.go`, `db/planner_focus.go` | `crates/acedia-agent/src/runtime/graph.rs` | in_progress |
-| U034 | `agent/coverage.go`, `agent/coverage_ledger.go`, `db/coverage_ledger.go` | `crates/acedia-core/src/model.rs` | in_progress |
+| U034 | `agent/coverage.go`, `agent/coverage_ledger.go` | `crates/acedia-core/src/coverage.rs` | implemented |
 | U035 | `db/coverage_frontier.go`, `agent/coverage_frontier.go` | `crates/acedia-agent/src/coverage.rs` | planned |
 | U036 | `agent/discovery_gate.go`, `agent/fact_scope.go`, `agent/fact_input*.go` | `crates/acedia-agent/src/runtime/write.rs` | in_progress |
 | U037 | `agent/finding_fingerprint.go`, `agent/triage.go`, `db/finding_dedup_pool.go` | `crates/acedia-agent/src/duplicates.rs` | planned |

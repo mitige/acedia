@@ -69,6 +69,26 @@ the models panel shows the mean size of one call to each profile and the share r
 
 the reference application splits the system message at one boundary. acedia appends a rule to every system message that no task can edit away, so it measures the part that names the task as a range inside the message.
 
+### the coverage ledger
+
+a worker records a verdict on an asset with `record_coverage`: `tested`, `no_issue_found`, `ruled_out`, `not_applicable` or `follow_up`. a negative verdict needs its evidence, and a ruled-out or not-applicable verdict needs a reason. the tool refuses a verdict without them.
+
+the coverage ledger is built again from those verdicts each time it is read. it lists the newest verdict of every asset of the task's company, the open items, how many findings name each asset, and whether the run was complete:
+
+- a follow-up is open until a later verdict closes it;
+- a negative verdict without evidence, or a ruled-out verdict without a reason, is open. this can only come from a record made by an earlier build, and it is never shown as a clean result;
+- an asset of the scope with no verdict was never examined. it is listed first, and it is never clean.
+
+a run is complete only when the task reached its end on its own. a run that timed out, spent its budget, was paused, failed or is still running is not complete, and the ledger says so in a caveat each time. **covered** means the run was complete and nothing is open. a task with no asset in its scope is covered once it ends. a finding is counted with its asset and closes no gap: the absence of a finding never means a target is clean.
+
+```sh
+acedia --home /path/to/copy task coverage <task-id>
+```
+
+the command prints the summary line, the caveat, the verdicts by outcome, the number of findings, and each open item with the name of its asset. the assets panel of the desktop shows the same summary and lists up to eight open items. the agent reads the ledger with `coverage_report`.
+
+acedia records a verdict per asset. the reference application records one per surface and risk class, and it requires a complete record of discovered routes before a claim that the routes are exhausted. acedia has no such claim.
+
 ## creating a task with its targets
 
 **new task** opens the [task form](<../results/ui_snapshots/taskform.png>) in the tasks panel. enter a title, the company or owner of the targets, and one authorized host per line. a rule is a host: `example.com`, `*.example.com`, an ip address or `cidr:network/prefix`. urls, ports, credentials and paths are refused because a scope rule is compared with a bare host. a rule that matches every host is refused in the form.
