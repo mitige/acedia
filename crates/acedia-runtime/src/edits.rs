@@ -716,6 +716,49 @@ impl AppRuntime {
         })
     }
 
+    /// turns the target gate of the selected task on or off. a task without
+    /// a gate lets a request through to a host that no rule of its scope
+    /// names, so the change is tied to the exact task the operator selected
+    /// and it leaves an audit row. a gate that is turned off is recorded as
+    /// the operator's choice.
+    pub fn set_target_gate(&self, review: TaskReview, gate: bool) -> Result<(), RuntimeError> {
+        let event = if gate {
+            "target_gate_on"
+        } else {
+            "target_gate_off"
+        };
+        self.edit("operator", event, |ws| {
+            if ws.task_review(review.target.id) != Some(review) {
+                return Err(RuntimeError::SelectionChanged);
+            }
+            ws.set_target_gate(review.target.id, gate)
+                .map_err(|error| RuntimeError::Message(error.to_string()))?;
+            ws.activity(
+                Some(review.target.id),
+                "operator",
+                event,
+                if gate {
+                    "a host that no scope rule names is no longer reached without a request"
+                } else {
+                    "a host that no scope rule names may now be reached without a request"
+                },
+            );
+            Ok(())
+        })?;
+        // the proxy reads the gate of every task before it forwards.
+        self.refresh_proxy_scopes();
+        Ok(())
+    }
+
+    /// how the unfinished tasks stand in regard to the target gate and to
+    /// turbo mode. the count is read from the stored tasks. when the stored
+    /// state was changed by another process, the read is an error: a panel
+    /// then says that the count is unavailable and never shows a zero.
+    pub fn target_gate_posture(&self) -> Result<acedia_core::TargetGatePosture, RuntimeError> {
+        self.check_revision()?;
+        Ok(self.workspace.read().target_gate_posture())
+    }
+
     pub const BUDGET_TOKENS: (u64, u64) = (100_000, 2_000_000_000);
     pub const BUDGET_TURNS: (u64, u64) = (100, 2_000_000);
 

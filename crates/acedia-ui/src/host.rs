@@ -59,6 +59,8 @@ pub struct DesktopShell {
     /// operator has it running; nothing is restored on a later open.
     engine: Option<EngineLoop>,
     engine_seen: u64,
+    /// when the stored tasks were last read for the target gate posture.
+    posture_synced_at: Option<Instant>,
     /// the operator's handle for each message the engine has not answered.
     chat_waiting: Vec<u64>,
     chat_nonce: u64,
@@ -87,6 +89,7 @@ impl DesktopShell {
             layout_changed_at: None,
             engine: None,
             engine_seen: 0,
+            posture_synced_at: None,
             chat_waiting: Vec::new(),
             chat_nonce: 0,
             replays: Vec::new(),
@@ -174,7 +177,11 @@ impl DesktopShell {
         {
             self.ui.select_task(None);
         }
-        self.ui.workspace_error = check.err().map(|error| error.to_string());
+        self.ui.workspace_error = check.as_ref().err().map(|error| error.to_string());
+        // the count of unfinished tasks without a gate follows what was read.
+        self.ui.posture = check
+            .map(|_| project.target_gate_posture())
+            .map_err(|error| error.to_string());
         if let Some(error) = &self.ui.workspace_error {
             self.ui.approval_error = Some(error.clone());
             self.ui.approval_views.clear();
@@ -755,6 +762,14 @@ impl DesktopShell {
                     |_| {},
                     |ui, reason| ui.task_error = Some(reason),
                 ),
+                UiOp::SetTargetGate { review, gate } => self.form_op(
+                    self.selected_task()
+                        .and_then(|id| self.ui.project.task_review(id))
+                        == Some(review),
+                    |runtime| runtime.set_target_gate(review, gate),
+                    |ui| ui.gate_confirm = false,
+                    |ui, reason| ui.task_error = Some(reason),
+                ),
                 UiOp::SetBudget {
                     review,
                     max_tokens,
@@ -873,6 +888,44 @@ impl DesktopShell {
         }
     }
 
+    /// reads the stored tasks again for the target gate posture. it returns
+    /// whether a count or the error of the last read changed. a failed read
+    /// is reported as such: the panel never falls back to a count of zero.
+    fn refresh_posture(&mut self) -> bool {
+        if self.runtime.is_none() {
+            return false;
+        }
+        if self
+            .posture_synced_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(15))
+        {
+            return false;
+        }
+        self.posture_synced_at = Some(Instant::now());
+        // only the count is read. the rest of the desktop keeps what the
+        // last event brought it.
+        let Some(runtime) = self.runtime.clone() else {
+            return false;
+        };
+        let read = runtime
+            .target_gate_posture()
+            .map_err(|error| error.to_string());
+        let counted = |posture: &acedia_core::TargetGatePosture| {
+            (
+                posture.ungated_unfinished_tasks,
+                posture.explicit_opt_out_tasks,
+                posture.turbo_unfinished_tasks,
+            )
+        };
+        let changed = match (&read, &self.ui.posture) {
+            (Ok(read), Ok(shown)) => counted(read) != counted(shown),
+            (Err(_), Err(_)) => false,
+            _ => true,
+        };
+        self.ui.posture = read;
+        changed
+    }
+
     pub fn poll_step(&mut self) -> bool {
         let dirty = !self.ui.pending_ops.is_empty();
         self.apply_ops();
@@ -889,6 +942,10 @@ impl DesktopShell {
         } else {
             dirty
         };
+        // another process may change the tasks while the desktop is open. the
+        // count of unfinished tasks without a gate is read again every
+        // fifteen seconds, in addition to every update the events bring.
+        let dirty = self.refresh_posture() || dirty;
         let layout = self.ui.layout();
         if self.saved_layout.as_ref() != Some(&layout) {
             self.layout_changed_at.get_or_insert_with(Instant::now);

@@ -161,6 +161,11 @@ pub struct Task {
     pub budget: Budget,
     pub intent_budget: Budget,
     pub target_gate: bool,
+    /// an operator turned the target gate off for this task. such a task is
+    /// one of the tasks without a gate, and it is told from a task that never
+    /// had one.
+    #[serde(default)]
+    pub target_gate_opt_out: bool,
     pub turbo: bool,
     /// what the closing round of the task wrote. it waits here until the
     /// task settles, and is then kept with the outcome.
@@ -188,6 +193,7 @@ impl Task {
             phase: TaskPhase::Draft,
             authorized: false,
             target_gate: !scope.is_empty(),
+            target_gate_opt_out: false,
             scope,
             budget: Budget::default(),
             intent_budget: Budget {
@@ -1020,6 +1026,39 @@ impl ClosingNote {
     }
 }
 
+/// how the unfinished tasks of a workspace stand in regard to the target
+/// gate and to turbo mode. the count of tasks that are without a gate by the
+/// operator's choice is a part of the count of tasks without a gate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetGatePosture {
+    pub ungated_unfinished_tasks: u64,
+    pub explicit_opt_out_tasks: u64,
+    pub turbo_unfinished_tasks: u64,
+    pub observed_at: i64,
+}
+
+impl TargetGatePosture {
+    /// one line for a panel or a command. it never says that the tasks are
+    /// safe: it says what was counted.
+    pub fn summary(&self) -> String {
+        let mut line = format!(
+            "{} unfinished tasks without a target gate",
+            self.ungated_unfinished_tasks
+        );
+        if self.explicit_opt_out_tasks > 0 {
+            line.push_str(&format!(
+                ", {} of them by the operator's choice",
+                self.explicit_opt_out_tasks
+            ));
+        }
+        line.push_str(&format!(
+            ". {} unfinished tasks run in turbo",
+            self.turbo_unfinished_tasks
+        ));
+        line
+    }
+}
+
 /// the record a settled task leaves behind. it is stored with the workspace,
 /// so it survives a reopen and appears in an exported report. one task
 /// keeps every settlement it had, newest last.
@@ -1519,6 +1558,52 @@ impl Workspace {
     /// a direction that waits for an answer can be cancelled only when no
     /// request for it can be confirmed: a legacy question without a provable
     /// hold would otherwise hold its task open for good. nothing is inferred
+    /// turns the target gate of a task on or off. a task without a gate lets
+    /// a request through to a host that no rule of its scope names. so the
+    /// gate changes only by this call, and a gate that is turned off is
+    /// recorded as the operator's choice.
+    pub fn set_target_gate(&mut self, task: Id, gate: bool) -> Result<(), ModelError> {
+        let task = self
+            .tasks
+            .get_mut(&task)
+            .ok_or(ModelError::UnknownTask(task))?;
+        task.target_gate = gate;
+        task.target_gate_opt_out = !gate;
+        task.updated_at = now();
+        Ok(())
+    }
+
+    /// how the unfinished tasks stand. a task is unfinished while it is
+    /// neither done, failed, timed out nor archived. the count is read from
+    /// the tasks as they are stored, never from what a panel last showed.
+    pub fn target_gate_posture(&self) -> TargetGatePosture {
+        let mut posture = TargetGatePosture {
+            observed_at: now(),
+            ..TargetGatePosture::default()
+        };
+        for task in self.tasks.values() {
+            if matches!(
+                task.phase,
+                TaskPhase::Done | TaskPhase::Failed | TaskPhase::Timeout | TaskPhase::Archived
+            ) {
+                continue;
+            }
+            // a task that never had a gate and a task whose gate was turned
+            // off are both without a gate. the second is a part of the first.
+            if !task.target_gate {
+                posture.ungated_unfinished_tasks += 1;
+                if task.target_gate_opt_out {
+                    posture.explicit_opt_out_tasks += 1;
+                }
+            }
+            // turbo leaves the gate as it is, so it is counted on its own.
+            if task.turbo {
+                posture.turbo_unfinished_tasks += 1;
+            }
+        }
+        posture
+    }
+
     /// and the direction is never run again. a direction with a request that
     /// can be answered is not cancelled here: the question is answered in
     /// review.
@@ -2251,5 +2336,148 @@ mod tests {
         assert!(!budget.inside_wrap_up());
         assert!(budget.can_start_worker(50_000, 10));
         assert!(budget.can_start_planner(10_000, 50_000));
+    }
+
+    /// the posture counts the unfinished tasks only. a gate turned off by the
+    /// operator is a part of the tasks without a gate, and turbo is counted
+    /// on its own.
+    #[test]
+    fn the_target_gate_posture_counts_what_is_unfinished_and_nothing_else() {
+        let mut workspace = Workspace::default();
+        let company = workspace.add_company("laboratory", vec![]);
+        fn add(
+            workspace: &mut Workspace,
+            company: Id,
+            title: &str,
+            scope: Vec<ScopeRule>,
+            phase: TaskPhase,
+            turbo: bool,
+        ) -> Id {
+            let mut task = Task::new(company, title, scope.clone());
+            task.authorized = true;
+            task.turbo = turbo;
+            // a task needs a scope rule. only a draft can be without one,
+            // and such a draft is a task that never had a gate.
+            let id = if scope.is_empty() {
+                workspace.create_draft(task)
+            } else {
+                workspace.create_task(task).unwrap()
+            };
+            workspace.tasks.get_mut(&id).unwrap().phase = phase;
+            id
+        }
+        let rule = || vec![ScopeRule::allow("127.0.0.1")];
+        let gated = add(
+            &mut workspace,
+            company,
+            "gated",
+            rule(),
+            TaskPhase::Running,
+            false,
+        );
+        // a task without a scope rule has no gate from the start.
+        let never = add(
+            &mut workspace,
+            company,
+            "never gated",
+            vec![],
+            TaskPhase::Ready,
+            false,
+        );
+        // the operator turns the gate of two tasks off.
+        let opted = add(
+            &mut workspace,
+            company,
+            "opted out",
+            rule(),
+            TaskPhase::Running,
+            true,
+        );
+        let paused = add(
+            &mut workspace,
+            company,
+            "paused and opted out",
+            rule(),
+            TaskPhase::Paused,
+            false,
+        );
+        for id in [opted, paused] {
+            workspace.set_target_gate(id, false).unwrap();
+            assert!(!workspace.tasks[&id].target_gate);
+            assert!(workspace.tasks[&id].target_gate_opt_out);
+        }
+        // finished tasks are not counted, whatever their gate or mode is.
+        let done = add(
+            &mut workspace,
+            company,
+            "done and opted out",
+            rule(),
+            TaskPhase::Done,
+            true,
+        );
+        let failed = add(
+            &mut workspace,
+            company,
+            "failed",
+            vec![],
+            TaskPhase::Failed,
+            true,
+        );
+        let timed_out = add(
+            &mut workspace,
+            company,
+            "timed out",
+            vec![],
+            TaskPhase::Timeout,
+            true,
+        );
+        let archived = add(
+            &mut workspace,
+            company,
+            "archived",
+            vec![],
+            TaskPhase::Archived,
+            true,
+        );
+        workspace.set_target_gate(done, false).unwrap();
+        // a gated task may run in turbo: it is counted for turbo only.
+        let turbo = add(
+            &mut workspace,
+            company,
+            "turbo behind the gate",
+            rule(),
+            TaskPhase::Running,
+            true,
+        );
+        let posture = workspace.target_gate_posture();
+        assert_eq!(posture.ungated_unfinished_tasks, 3, "{posture:?}");
+        assert_eq!(posture.explicit_opt_out_tasks, 2);
+        assert_eq!(posture.turbo_unfinished_tasks, 2);
+        assert!(posture.observed_at > 0);
+        assert_eq!(
+            posture.summary(),
+            "3 unfinished tasks without a target gate, 2 of them by the operator's choice. 2 unfinished tasks run in turbo"
+        );
+        // turning a gate back on ends the opt-out: the choice is not kept as
+        // a mark on the task.
+        workspace.set_target_gate(paused, true).unwrap();
+        let task = &workspace.tasks[&paused];
+        assert!(task.target_gate && !task.target_gate_opt_out);
+        let posture = workspace.target_gate_posture();
+        assert_eq!(
+            (
+                posture.ungated_unfinished_tasks,
+                posture.explicit_opt_out_tasks
+            ),
+            (2, 1)
+        );
+        // a task without a gate shows no choice while nobody made one.
+        let never = &workspace.tasks[&never];
+        assert!(!never.target_gate && !never.target_gate_opt_out);
+        // an unknown task is refused.
+        assert!(workspace.set_target_gate(Id::new_v4(), false).is_err());
+        for id in [gated, turbo, failed, timed_out, archived] {
+            let _ = id;
+        }
     }
 }

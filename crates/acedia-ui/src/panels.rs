@@ -201,6 +201,24 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
     if let Some(note) = state.engine_note.as_ref() {
         content = content.child(body_text(note, theme));
     }
+    // how the unfinished tasks stand in regard to the target gate and to
+    // turbo mode. the count is read from the tasks as they are stored. when
+    // they cannot be read, the panel says so. it never shows a count of zero
+    // it cannot vouch for.
+    match &state.posture {
+        Ok(posture)
+            if posture.ungated_unfinished_tasks > 0 || posture.turbo_unfinished_tasks > 0 =>
+        {
+            content = content.child(body_text(&format!("{}.", lc(&posture.summary())), theme));
+        }
+        Ok(_) => {}
+        Err(_) => {
+            content = content.child(body_text(
+                "the target gate posture is unavailable: the stored tasks could not be read.",
+                theme,
+            ))
+        }
+    }
     // an intent form belongs to the current selection and comes first, so
     // it stays reachable even while a longer form is open below it.
     if state.intent_form.form.open {
@@ -307,6 +325,43 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
             }
         }
         let (tested, total) = state.project.coverage(task.id);
+        // turning the gate on narrows the task and happens at once. turning
+        // it off can widen the task, so it waits for a second click.
+        let gate_toggle = if state.gate_confirm {
+            row()
+                .gap(5.0)
+                .flex_wrap()
+                .child(action::<S>(
+                    chip("gate-confirm", "turn it off", true, theme),
+                    move |s| {
+                        s.gate_confirm = false;
+                        if let Some(review) = s.project.task_review(id) {
+                            s.pending_ops.push(UiOp::SetTargetGate {
+                                review,
+                                gate: false,
+                            });
+                        }
+                    },
+                ))
+                .child(action::<S>(
+                    chip("gate-keep", "keep the gate on", false, theme),
+                    |s| s.gate_confirm = false,
+                ))
+        } else if task.target_gate {
+            action::<S>(chip("gate-off", "turn the gate off", false, theme), |s| {
+                s.gate_confirm = true
+            })
+        } else {
+            action::<S>(
+                chip("gate-on", "turn the gate on", false, theme),
+                move |s| {
+                    if let Some(review) = s.project.task_review(id) {
+                        s.pending_ops
+                            .push(UiOp::SetTargetGate { review, gate: true });
+                    }
+                },
+            )
+        };
         content = content
             .child(hairline(theme))
             .child(key_value(
@@ -316,9 +371,16 @@ fn tasks<S: UiHostState>(state: &AppState, _width: f32, theme: Theme) -> rune::E
             ))
             .child(key_value(
                 "target gate",
-                if task.target_gate { "on" } else { "off" },
+                if task.target_gate {
+                    "on. a host that no scope rule names is reached only through a request the operator approves"
+                } else if task.target_gate_opt_out {
+                    "off by the operator's choice. a host that no scope rule names may be reached without a request"
+                } else {
+                    "off. the task has no scope rule, so a host may be reached without a request"
+                },
                 theme,
             ))
+            .child(gate_toggle)
             .child(key_value(
                 "capture proxy",
                 state

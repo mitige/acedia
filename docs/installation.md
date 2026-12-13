@@ -69,6 +69,31 @@ the models panel shows the mean size of one call to each profile and the share r
 
 the reference application splits the system message at one boundary. acedia appends a rule to every system message that no task can edit away, so it measures the part that names the task as a range inside the message.
 
+### the target gate of a task
+
+a task with a scope rule stands behind the target gate: a host that no rule of its scope names is reached only through a request that the operator approves. the gate can be turned off for one task. the task may then reach such a host without a request.
+
+in the desktop, the tasks panel shows the gate of the selected task with a control beside it. turning the gate on happens at once. turning it off can widen the task, so the first click only asks, and a second click named `turn it off` changes it. on the command line:
+
+```sh
+acedia --home /path/to/copy task gate <task-id> --off
+acedia --home /path/to/copy task gate <task-id> --on
+```
+
+the change is tied to the task as it was selected: a task that changed in the meantime is refused. each change leaves an audit row.
+
+### the posture of the unfinished tasks
+
+the tasks panel warns when unfinished tasks are without a target gate or run in turbo mode, for example `2 unfinished tasks without a target gate, 1 of them by the operator's choice`. a finished, failed, timed out or archived task is not counted. a task whose gate was turned off is one of the tasks without a gate, and the warning says how many of them are the operator's choice. turbo is counted on its own, because it leaves the gate as it is.
+
+```sh
+acedia --home /path/to/copy task posture
+```
+
+the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
+
+no control puts a task in turbo mode in this release, so that count stays at zero.
+
 ### the coverage ledger
 
 a worker records a verdict on an asset with `record_coverage`: `tested`, `no_issue_found`, `ruled_out`, `not_applicable` or `follow_up`. a negative verdict needs its evidence, and a ruled-out or not-applicable verdict needs a reason. the tool refuses a verdict without them.

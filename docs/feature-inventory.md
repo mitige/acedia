@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 9 are `implemented` (u034, u047, u055, u076, u083, u099, u102, u123 and u126), 96 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 10 are `implemented` (u034, u047, u055, u076, u083, u099, u102, u123, u126 and u130), 95 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -135,7 +135,7 @@ of 142 source-backed rows, 9 are `implemented` (u034, u047, u055, u076, u083, u0
 | U127 | `server/task_outcome.go`, `db/task_outcome.go`, `db/lessons.go`, `db/skill_gaps.go`, `server/skill_gaps.go` | `crates/acedia-core/src/store.rs` | in_progress |
 | U128 | `web/src/navigation/sidebar/sidebar-items.ts`, `web/src/app/(main)/_components/sidebar/*` | `crates/acedia-ui/src/panels.rs` | in_progress |
 | U129 | `web/src/i18n/*`, `web/src/stores/preferences/*`, `web/src/config/*` | `crates/acedia-ui/src/panels.rs` | in_progress |
-| U130 | `db/target_gate_posture.go`, `server/target_gate_posture.go`, `web/src/app/(main)/_components/target-gate-posture-banner.tsx` | `crates/acedia-ui/src/panels.rs` | in_progress |
+| U130 | `db/target_gate_posture.go`, `server/target_gate_posture.go`, `web/src/components/side-question-workspace.tsx` | `crates/acedia-core/src/model.rs` | implemented |
 | U131 | `web/src/lib/api.ts`, `web/src/lib/api-fetch.ts`, `web/src/lib/sse.ts`, `web/src/lib/auth.ts` | `crates/acedia-ui/src/host.rs` | in_progress |
 | U132 | `web/src/lib/navigation.ts`, `web/src/hooks/use-record-history.ts` | `crates/acedia-ui/src/panels.rs` | in_progress |
 | U133 | `web/src/components/transcript.tsx`, `web/src/components/approval-execution-focus.tsx` | `crates/acedia-ui/src/panels.rs` | in_progress |

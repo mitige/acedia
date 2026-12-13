@@ -1108,3 +1108,112 @@ fn cli_shows_the_coverage_ledger_of_a_task() {
     assert!(!shown.contains(". covered"), "{shown}");
     task(&["coverage", &acedia_core::Id::new_v4().to_string()], false);
 }
+
+#[test]
+fn cli_shows_the_target_gate_posture_and_turns_a_gate() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let run = |args: &[&str], success: bool| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home)
+            .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+    let task = |args: &[&str], success: bool| {
+        run(&[std::slice::from_ref(&"task"), args].concat(), success)
+    };
+    let created = task(
+        &[
+            "new",
+            "--title",
+            "gate fixture",
+            "--company",
+            "Loopback Lab",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+        ],
+        true,
+    );
+    let task_id: acedia_core::Id = created
+        .trim()
+        .strip_prefix("created task ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = task_id.to_string();
+    // a task created with a scope rule is behind the target gate.
+    let shown = task(&["posture"], true);
+    assert_eq!(
+        shown,
+        "0 unfinished tasks without a target gate. 0 unfinished tasks run in turbo\nungated unfinished 0\topt out by choice 0\tturbo unfinished 0\n"
+    );
+    // turning the gate off is the operator's choice, and it is counted as one.
+    let shown = task(&["gate", &id, "--off"], true);
+    assert!(
+        shown.starts_with(&format!("target gate off for task {task_id}.")),
+        "{shown}"
+    );
+    let shown = task(&["posture"], true);
+    assert!(
+        shown.starts_with(
+            "1 unfinished tasks without a target gate, 1 of them by the operator's choice."
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("ungated unfinished 1\topt out by choice 1"),
+        "{shown}"
+    );
+    // the gate comes back on, and the choice is no longer counted.
+    task(&["gate", &id, "--on"], true);
+    let shown = task(&["posture"], true);
+    assert_eq!(
+        shown.lines().next().unwrap(),
+        "0 unfinished tasks without a target gate. 0 unfinished tasks run in turbo"
+    );
+    // the choice was audited each time.
+    {
+        let runtime = acedia_runtime::AppRuntime::open(home).unwrap();
+        let events: Vec<String> = runtime
+            .database()
+            .audit_events(None)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.event)
+            .collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| *event == "target_gate_off")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| *event == "target_gate_on")
+                .count(),
+            1
+        );
+    }
+    // one direction has to be named, and only for an existing task.
+    task(&["gate", &id], false);
+    task(&["gate", &id, "--on", "--off"], false);
+    task(
+        &["gate", &acedia_core::Id::new_v4().to_string(), "--off"],
+        false,
+    );
+}

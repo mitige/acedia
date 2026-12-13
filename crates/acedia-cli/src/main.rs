@@ -390,6 +390,18 @@ enum TaskCommand {
         about = "show which assets of a task were examined, what is open and whether the run was complete"
     )]
     Coverage { task_id: Id },
+    #[command(
+        about = "show how the unfinished tasks stand in regard to the target gate and to turbo mode"
+    )]
+    Posture,
+    #[command(about = "turn the target gate of a task on or off")]
+    Gate {
+        task_id: Id,
+        #[arg(long)]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+    },
     #[command(about = "show why a task ended, what it produced and the lessons it kept")]
     Outcome { task_id: Id },
     #[command(about = "re-send a recorded exchange, as it was or with edits")]
@@ -937,6 +949,36 @@ fn run_task(runtime: AppRuntime, command: TaskCommand) -> Result<()> {
             for (index, rule) in runtime.intercept_rules().iter().enumerate() {
                 println!("{}\t{:?}\t{}", index, rule.effect, rule.expression);
             }
+        }
+        TaskCommand::Posture => {
+            // an inconsistent read is an error, never a safe-looking zero.
+            let posture = runtime.target_gate_posture()?;
+            println!("{}", posture.summary());
+            println!(
+                "ungated unfinished {}\topt out by choice {}\tturbo unfinished {}",
+                posture.ungated_unfinished_tasks,
+                posture.explicit_opt_out_tasks,
+                posture.turbo_unfinished_tasks
+            );
+        }
+        TaskCommand::Gate { task_id, on, off } => {
+            if on == off {
+                bail!("pass --on or --off");
+            }
+            let review = runtime
+                .task(task_id)
+                .and_then(|task| runtime.workspace.read().task_review(task.id))
+                .ok_or_else(|| anyhow::anyhow!("unknown task"))?;
+            runtime.set_target_gate(review, on)?;
+            println!(
+                "target gate {} for task {task_id}{}",
+                if on { "on" } else { "off" },
+                if on {
+                    ""
+                } else {
+                    ". a host that no scope rule names may now be reached without a request"
+                }
+            );
         }
         TaskCommand::Coverage { task_id } => {
             let ledger = runtime

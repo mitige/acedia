@@ -1314,6 +1314,113 @@ fn the_assets_panel_shows_how_much_of_the_scope_was_examined() {
 }
 
 #[test]
+fn the_tasks_panel_counts_tasks_without_a_gate_and_turns_one_off_in_two_steps() {
+    let mut f = fixture(TaskPhase::Ready);
+    // both tasks of the fixture took the scope rule of their company, so
+    // both are behind the gate and there is nothing to warn about.
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.shell.frame(2.0 + f.epoch);
+    let warns = |shown: &str| shown.contains("unfinished tasks without a target gate");
+    let shown = f.rendered().join("\n");
+    assert!(!warns(&shown), "{shown}");
+    assert!(shown.contains("target gate"), "{shown}");
+    // turning the gate off can widen the task. the first click only asks,
+    // and the gate is still on.
+    f.click("gate-off");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(f.shell.state.ui.gate_confirm);
+    assert!(f.shell.find("gate-confirm").is_some() && f.shell.find("gate-keep").is_some());
+    f.click("gate-keep");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(!f.shell.state.ui.gate_confirm);
+    assert!(f.app.workspace.read().tasks[&f.first].target_gate);
+    // the second click turns the gate off. the panel says why, and the count
+    // names it as the operator's choice.
+    f.click("gate-off");
+    f.shell.frame(2.0 + f.epoch);
+    f.click("gate-confirm");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains(
+            "1 unfinished tasks without a target gate, 1 of them by the operator's choice."
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("off by the operator's choice"), "{shown}");
+    {
+        let workspace = f.app.workspace.read();
+        assert!(!workspace.tasks[&f.first].target_gate);
+        assert!(workspace.tasks[&f.first].target_gate_opt_out);
+    }
+    // turning the gate on narrows the task: it happens at once, and the
+    // warning goes with it.
+    f.click("gate-on");
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    f.shell.frame(2.0 + f.epoch);
+    let shown = f.rendered().join("\n");
+    assert!(!warns(&shown), "{shown}");
+    assert!(f.app.workspace.read().tasks[&f.first].target_gate);
+    // a question about the gate belongs to the task it was asked for.
+    f.click("gate-off");
+    f.shell.frame(2.0 + f.epoch);
+    assert!(f.shell.state.ui.gate_confirm);
+    f.click(&format!("task-{}", f.second));
+    assert!(!f.shell.state.ui.gate_confirm);
+    // the second task is behind its gate and has no warning of its own.
+    assert!(f.app.workspace.read().tasks[&f.second].target_gate);
+}
+
+#[test]
+fn a_count_that_cannot_be_read_is_reported_and_never_shown_as_zero() {
+    use std::time::{Duration, Instant};
+    let mut f = fixture(TaskPhase::Ready);
+    // the operator turned the gate of one task off, so there is a warning.
+    let review = f.app.workspace.read().task_review(f.first).unwrap();
+    f.app.set_target_gate(review, false).unwrap();
+    f.shell.update(|desktop, _| desktop.sync_from_runtime());
+    f.click("ws-0");
+    let warns = |shown: &str| {
+        shown.contains(
+            "1 unfinished tasks without a target gate, 1 of them by the operator's choice",
+        )
+    };
+    let shown = f.rendered().join("\n");
+    assert!(warns(&shown), "{shown}");
+    // the desktop has been polling: the stored tasks were read a moment ago.
+    assert!(!f.shell.update_if(|desktop, _| desktop.poll_step()));
+    // another process changes the stored tasks. nothing refreshes the desktop
+    // until the count is read again.
+    let other = acedia_runtime::AppRuntime::open_with(
+        f.home.path(),
+        std::sync::Arc::new(acedia_llm::MockTransport::default()),
+    )
+    .unwrap();
+    let review = other.workspace.read().task_review(f.first).unwrap();
+    other.set_target_gate(review, true).unwrap();
+    drop(other);
+    assert!(!f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let shown = f.rendered().join("\n");
+    assert!(warns(&shown), "{shown}");
+    // fifteen seconds later the count is read again. the read fails, so the
+    // panel says that the count is unavailable. it does not show a zero,
+    // and it keeps no count from before.
+    f.shell.update(|desktop, _| {
+        desktop.posture_synced_at = Some(Instant::now() - Duration::from_secs(16))
+    });
+    assert!(f.shell.update_if(|desktop, _| desktop.poll_step()));
+    let shown = f.rendered().join("\n");
+    assert!(
+        shown.contains("the target gate posture is unavailable"),
+        "{shown}"
+    );
+    assert!(!shown.contains("unfinished tasks without"), "{shown}");
+    // within fifteen seconds nothing is read again.
+    assert!(!f.shell.update_if(|desktop, _| desktop.poll_step()));
+}
+
+#[test]
 fn the_chat_panel_holds_a_real_conversation_on_the_engine_thread() {
     use acedia_llm::Usage;
     let home = tempfile::tempdir().unwrap();

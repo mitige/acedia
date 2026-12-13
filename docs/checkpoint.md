@@ -1,8 +1,27 @@
-# checkpoint: the coverage ledger of a task
+# checkpoint: the target gate and the posture of the unfinished tasks
 
-the working tree is based on `0a5cd6b`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `9f33d2c`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the target gate and the posture of the unfinished tasks
+
+**the gate of a task could be read and never changed, and nothing said how the tasks stood as a whole.** a task with a scope rule stands behind the target gate. the gate can now be turned off for one task, and the tasks panel warns when unfinished tasks are without a gate or run in turbo.
+
+- **the gate is an operator's choice.** a task without a gate may reach a host that no rule of its scope names. in the desktop, turning the gate on happens at once. turning it off can widen the task, so the first click only asks and a second click changes it, as for removing a deny rule. `acedia task gate` does the same. the change is tied to the task as it was selected, and it leaves an audit row.
+- **a choice is told from an absence.** a task whose gate was turned off is marked as the operator's choice. a draft of a company without any rule has no gate and no choice. the posture counts both kinds together and says how many are a choice.
+- **what the count covers.** unfinished tasks only. a finished, failed, timed out or archived task is not counted. turbo is counted on its own, because it leaves the gate as it is.
+- **a count that cannot be read is not a zero.** the count is read from the stored tasks, again on every change and every fifteen seconds. when another process changed the tasks while the desktop was open, the read fails and the panel says that the count is unavailable.
+
+**a first version of the refresh was too broad.** it reloaded the whole workspace into the desktop every fifteen seconds. two existing tests refused it: one expected no redraw, and one found its list of traffic rebuilt under a click. the refresh now reads the count alone, and the rest of the desktop changes only when an event brings it.
+
+**what was observed.** [a model test](<../crates/acedia-core/src/model.rs>) counted tasks in each phase and told a choice from an absence. [a runtime test](<../crates/acedia-runtime/src/tests/desk.rs>) saw a stale selection refused, an audit row written, the count withheld from a runtime that fell behind, and the choice kept across a reopen. the command line, the two-step control and the unavailable count were each covered by a desktop or command line test.
+
+**what is still missing.** no control puts a task in turbo mode, so that count stays at zero. the inventory keeps this with [u085](<feature-inventory.md>).
+
+acedia has no event for a window that regains focus. the count is read on every change and every fifteen seconds instead.
+
+the inventory now counts 10 implemented rows, 95 in progress and 37 planned. [u130](<feature-inventory.md>) is the tenth.
 
 ## the coverage ledger of a task
 
@@ -366,7 +385,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 479 tests passed with no failures or ignores: 95 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 84 agent, 73 runtime, 82 ui, 15 cli integration and 19 verifier tests. all 472 from the previous checkpoint still passed, with seven additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 484 tests passed with no failures or ignores: 96 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 84 agent, 74 runtime, 84 ui, 16 cli integration and 19 verifier tests. all 479 from the previous checkpoint still passed, with five additions. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -406,7 +425,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 546 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 579 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 551 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 584 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -430,7 +449,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the assets scene changed because the panel has a coverage line. the models and profile scenes changed because both show the tools panel, which lists the new tool. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `cb6ab102f66a4e976bfc78b9b345ff1d66f2db595d15cb25ddb341a3a8eaa2e3`. the llm and verifier hashes did not change. the installer repeated the same 479 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the scenes that show the tasks panel changed, because the panel has a new control and describes the gate of the selected task. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `42274ce1f405160e9b23f56794ed48ec0a2a7cc039c6b3fa203c2c77879ae795`. the llm and verifier hashes did not change. the installer repeated the same 484 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: the coverage ledger of a task
+
+the earlier verification compared the same twelve rune scenes. the assets, models and profile scenes had changed. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `cb6ab102f66a4e976bfc78b9b345ff1d66f2db595d15cb25ddb341a3a8eaa2e3`. the installer repeated 479 tests before copying binaries.
 
 ## previous installation: what each call to a model sent
 

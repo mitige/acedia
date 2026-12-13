@@ -334,6 +334,11 @@ pub enum UiOp {
         review: TaskReview,
         rule: ScopeRule,
     },
+    /// turns the target gate of a task on or off.
+    SetTargetGate {
+        review: TaskReview,
+        gate: bool,
+    },
     SetBudget {
         review: TaskReview,
         max_tokens: u64,
@@ -464,6 +469,10 @@ pub struct AppState {
     pub project: Workspace,
     pub selected_task: Option<Uuid>,
     pub workspace_error: Option<String>,
+    /// how the unfinished tasks stand in regard to the target gate. the
+    /// count is read from the stored tasks. when they cannot be read, the
+    /// reason is kept and no count is shown.
+    pub posture: Result<acedia_core::TargetGatePosture, String>,
     pub task_error: Option<String>,
     /// why the last action on a direction was refused, shown where it was
     /// clicked.
@@ -489,6 +498,9 @@ pub struct AppState {
     pub(crate) goal_form: GoalForm,
     /// removing a deny rule can widen a task, so it waits for a second click.
     pub scope_confirm: Option<ScopeRule>,
+    /// turning the target gate off can widen a task, so it waits for a
+    /// second click.
+    pub gate_confirm: bool,
     pub(crate) nuclei_form: crate::forms::Form,
     /// the session switch of the background engine. it is never saved: a
     /// reopened desktop makes no model request until the operator runs it.
@@ -554,6 +566,7 @@ impl AppState {
         self.budget_form.close();
         self.goal_form.close();
         self.scope_confirm = None;
+        self.gate_confirm = false;
         // Even switching back before the next poll must not revive a click.
         for op in &mut self.pending_ops {
             if matches!(
@@ -568,6 +581,7 @@ impl AppState {
                     | UiOp::IntentControl { .. }
                     | UiOp::Chat { .. }
                     | UiOp::RemoveScopeRule { .. }
+                    | UiOp::SetTargetGate { .. }
                     | UiOp::SetBudget { .. }
                     | UiOp::ExportReport(_)
                     | UiOp::ExportFinding(_)
@@ -667,6 +681,7 @@ impl AppState {
             project,
             selected_task,
             workspace_error: None,
+            posture: Ok(acedia_core::TargetGatePosture::default()),
             task_error: None,
             direction_notice: None,
             chat_error: None,
@@ -686,6 +701,7 @@ impl AppState {
             budget_form: Default::default(),
             goal_form: Default::default(),
             scope_confirm: None,
+            gate_confirm: false,
             nuclei_form: Default::default(),
             engine_on: false,
             engine_note: None,

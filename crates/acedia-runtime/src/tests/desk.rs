@@ -1864,3 +1864,93 @@ async fn model_calls_are_stored_by_size_and_the_measurement_can_be_turned_off() 
             .all(|(key, _)| !key.starts_with("0000000000000-"))
     );
 }
+
+#[tokio::test]
+async fn turning_the_target_gate_off_is_an_audited_choice_tied_to_the_selected_task() {
+    let home = home();
+    let app = seeded(&home);
+    let task = only_task(&app);
+    let review = app.workspace.read().task_review(task).unwrap();
+    // the task has scope rules, so its gate is on, and nobody turned it off.
+    {
+        let workspace = app.workspace.read();
+        assert!(workspace.tasks[&task].target_gate);
+        assert!(!workspace.tasks[&task].target_gate_opt_out);
+        let posture = app.target_gate_posture().unwrap();
+        assert_eq!(posture.ungated_unfinished_tasks, 0);
+        assert_eq!(posture.turbo_unfinished_tasks, 0);
+    }
+    // the gate is turned off only for the exact task the operator selected.
+    // a change to the task makes the earlier selection stale.
+    app.add_scope_rule(review, acedia_core::ScopeDecision::Allow, "127.0.0.2")
+        .unwrap();
+    let refused = app.set_target_gate(review, false).unwrap_err().to_string();
+    assert!(
+        refused.contains("changed") || refused.contains("selection"),
+        "{refused}"
+    );
+    assert!(app.workspace.read().tasks[&task].target_gate);
+    let review = app.workspace.read().task_review(task).unwrap();
+    app.set_target_gate(review, false).unwrap();
+    {
+        let workspace = app.workspace.read();
+        let task = &workspace.tasks[&task];
+        assert!(!task.target_gate && task.target_gate_opt_out);
+        let posture = app.target_gate_posture().unwrap();
+        assert_eq!(posture.ungated_unfinished_tasks, 1);
+        assert_eq!(posture.explicit_opt_out_tasks, 1);
+    }
+    // the choice leaves an audit row and an activity.
+    let events: Vec<String> = app
+        .database()
+        .audit_events(None)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    assert!(events.contains(&"target_gate_off".to_owned()));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "target_gate_off")
+            .count(),
+        1
+    );
+    let activities = app.workspace.read().activities.clone();
+    assert!(
+        activities.iter().any(|activity| {
+            activity.task_id == Some(task) && activity.event == "target_gate_off"
+        })
+    );
+    // a new review carries the changed task, and the gate comes back on.
+    let review = app.workspace.read().task_review(task).unwrap();
+    app.set_target_gate(review, true).unwrap();
+    {
+        let workspace = app.workspace.read();
+        let task = &workspace.tasks[&task];
+        assert!(task.target_gate && !task.target_gate_opt_out);
+    }
+    assert_eq!(
+        app.target_gate_posture().unwrap().ungated_unfinished_tasks,
+        0
+    );
+    // another process changes the stored tasks. the count is then an error,
+    // so that a panel never shows a zero it cannot vouch for.
+    let other = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    let review = other.workspace.read().task_review(task).unwrap();
+    other.set_target_gate(review, false).unwrap();
+    let error = app.target_gate_posture().unwrap_err().to_string();
+    assert!(error.contains("changed"), "{error}");
+    drop(other);
+    // the count stays unavailable to a runtime that fell behind. it is not
+    // read from the state that runtime still holds.
+    assert!(app.target_gate_posture().is_err());
+    // a reopened application reads the stored tasks and counts the choice.
+    drop(app);
+    let app = AppRuntime::open_with(home.directory.path(), home.transport.clone()).unwrap();
+    let task = only_task(&app);
+    assert!(app.workspace.read().tasks[&task].target_gate_opt_out);
+    let posture = app.target_gate_posture().unwrap();
+    assert_eq!(posture.explicit_opt_out_tasks, 1);
+    assert_eq!(posture.ungated_unfinished_tasks, 1);
+}
