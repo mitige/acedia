@@ -402,15 +402,22 @@ impl Pool {
         if ranked.is_empty() {
             return ranked;
         }
-        let estimate = estimate_tokens(request);
         let now = now_unix_ms();
         let profiles = self.profiles.read();
         let mut open: Vec<String> = Vec::new();
         for id in &ranked {
             let fits = profiles.get(id).is_none_or(|profile| {
-                profile
-                    .context_window
-                    .is_none_or(|window| estimate <= window)
+                profile.context_window.is_none_or(|window| {
+                    let needed = if profile.max_output_tokens.is_some() {
+                        estimate_tokens_with_output(
+                            request,
+                            Some(profile.effective_max_output_tokens(request.max_tokens)),
+                        )
+                    } else {
+                        estimate_tokens(request)
+                    };
+                    needed <= window
+                })
             });
             if fits && self.health(id).available(now) {
                 open.push(id.clone());
@@ -702,6 +709,10 @@ fn rotate_groups(list: Vec<String>, ranks: &[i64], step: u64) -> Vec<String> {
 /// of the request: a provider rejects a call whose prompt and answer budget
 /// exceed its window together.
 pub fn estimate_tokens(request: &CompletionRequest) -> u64 {
+    estimate_tokens_with_output(request, request.max_tokens)
+}
+
+pub fn estimate_tokens_with_output(request: &CompletionRequest, max_tokens: Option<u32>) -> u64 {
     let mut characters = 0_usize;
     for message in &request.messages {
         characters += message.content.len();
@@ -721,7 +732,7 @@ pub fn estimate_tokens(request: &CompletionRequest) -> u64 {
             .map_or(0, serde_json::Map::len);
         characters += tool.name.len() + tool.description.len() + 120 * properties;
     }
-    if let Some(max_tokens) = request.max_tokens {
+    if let Some(max_tokens) = max_tokens {
         characters += max_tokens as usize * 7 / 2;
     }
     (characters * 2 / 7) as u64
@@ -1358,5 +1369,28 @@ mod tests {
         assert!(samples[1].success);
         // both samples describe the same request.
         assert_eq!(samples[0].sizes, samples[1].sizes);
+    }
+
+    #[tokio::test]
+    async fn profile_input_and_output_context_limits_filter_chain_candidates() {
+        let transport = Arc::new(MockTransport::default());
+        transport.succeed("small", "from small", usage());
+        transport.succeed("large", "from large", usage());
+        let pool = Pool::new(transport.clone());
+        let mut small = profile("small");
+        small.context_window = Some(2_000);
+        small.max_output_tokens = Some(1_500);
+        let mut large = profile("large");
+        large.context_window = Some(128_000);
+        large.max_output_tokens = Some(16_384);
+        pool.upsert(small);
+        pool.upsert(large);
+        pool.set_chain("task", vec!["small".into(), "large".into()], false);
+        // ~1000 input tokens + 1500 output budget = 2500 > 2000 -> skips small and routes to large.
+        let req = request(&"a".repeat(3_500));
+        assert_eq!(
+            pool.complete(&plain(), &req).await.unwrap().content,
+            "from large"
+        );
     }
 }

@@ -214,14 +214,24 @@ enum LlmCommand {
         model: String,
         #[arg(long)]
         base_url: String,
+        /// api key stored sealed in the local aes-256-gcm vault (or pass --api-key-stdin / --api-key-ref)
+        #[arg(long)]
+        api_key: Option<String>,
+        /// read the api key from stdin and seal it in the local aes-256-gcm vault
+        #[arg(long)]
+        api_key_stdin: bool,
+        /// credential reference (env:NAME or vault:NAME)
         #[arg(long)]
         api_key_ref: Option<String>,
         /// profiles with a higher priority are tried first after the head of a chain
         #[arg(long, default_value_t = 0)]
         priority: i32,
-        /// the context window of the model in tokens. a request that cannot fit is not sent to it
-        #[arg(long)]
+        /// input context window of the model in tokens
+        #[arg(long, alias = "input-tokens")]
         context_window: Option<u64>,
+        /// maximum output tokens per completion reply
+        #[arg(long, alias = "output-tokens")]
+        max_output_tokens: Option<u32>,
     },
     #[command(about = "show what each model call sent, by size only")]
     Context {
@@ -491,7 +501,7 @@ fn open_database(cli: &Cli) -> Result<Database> {
 fn provider_kind(value: &str) -> Result<ProviderKind> {
     Ok(match value {
         "openai" | "openai_compatible" => ProviderKind::OpenAi,
-        "responses" | "openai_responses" => ProviderKind::OpenAiResponses,
+        "responses" | "openai_responses" | "openai-responses" => ProviderKind::OpenAiResponses,
         "anthropic" => ProviderKind::Anthropic,
         "ollama" => ProviderKind::Ollama,
         "bedrock" | "bedrock_gateway" => ProviderKind::BedrockGateway,
@@ -499,6 +509,24 @@ fn provider_kind(value: &str) -> Result<ProviderKind> {
             "unknown provider {other}; choose openai, responses, anthropic, ollama or bedrock_gateway"
         ),
     })
+}
+
+fn open_vault_secrets(
+    home: &std::path::Path,
+    database: &Database,
+    create: bool,
+) -> Result<Option<acedia_core::SecretBox>> {
+    let keys = home.join("keys");
+    let existing = database.requires_existing_key()?
+        || home.join("evidence/index.json").try_exists()?
+        || keys.join("master.key").try_exists()?;
+    if existing {
+        Ok(Some(acedia_core::SecretBox::load_existing(&keys)?))
+    } else if create {
+        Ok(Some(acedia_core::SecretBox::load_or_create(&keys)?))
+    } else {
+        Ok(None)
+    }
 }
 
 fn load_profiles(database: &Database) -> Result<Vec<Profile>> {
@@ -564,21 +592,24 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
         LlmCommand::List => {
             let profiles = load_profiles(&database)?;
             for profile in profiles {
-                let credential = profile
-                    .api_key_ref
-                    .as_ref()
-                    .map(|_| "reference")
-                    .unwrap_or("keyless");
+                let credential = match &profile.api_key_ref {
+                    Some(SecretRef::Vault(_)) => "vault",
+                    Some(SecretRef::Environment(_)) => "reference",
+                    None => "keyless",
+                };
+                let window = match (profile.context_window, profile.max_output_tokens) {
+                    (Some(inp), Some(out)) => format!("{inp}/{out}"),
+                    (Some(inp), None) => inp.to_string(),
+                    (None, Some(out)) => format!("unknown/{out}"),
+                    (None, None) => "unknown".to_owned(),
+                };
                 println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{credential}",
+                    "{}\t{}\t{}\t{}\t{}\t{window}\t{credential}",
                     profile.id,
                     profile.provider.label(),
                     profile.model,
                     profile.base_url,
                     profile.priority,
-                    profile
-                        .context_window
-                        .map_or("unknown".to_owned(), |w| w.to_string())
                 );
             }
             if let Some(default) = database.get_json("settings", "default_profile")? {
@@ -590,9 +621,12 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
             provider,
             model,
             base_url,
+            api_key,
+            api_key_stdin,
             api_key_ref,
             priority,
             context_window,
+            max_output_tokens,
         } => {
             if id.trim().is_empty() || model.trim().is_empty() {
                 bail!("profile id and model must not be empty");
@@ -601,18 +635,61 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
             if !matches!(url.scheme(), "http" | "https") {
                 bail!("provider endpoint must use http or https");
             }
+            if let Some(out) = max_output_tokens {
+                if out == 0 {
+                    bail!("max_output_tokens must be greater than zero");
+                }
+                if let Some(win) = context_window
+                    && u64::from(out) > win
+                {
+                    bail!("max_output_tokens cannot exceed context_window");
+                }
+            }
+            let key_modes = usize::from(api_key.is_some())
+                + usize::from(api_key_stdin)
+                + usize::from(api_key_ref.is_some());
+            if key_modes > 1 {
+                bail!("pass at most one of --api-key, --api-key-stdin, or --api-key-ref");
+            }
+            let raw_key = if api_key_stdin {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin().read_to_string(&mut buf)?;
+                let trimmed = buf.trim().to_owned();
+                if trimmed.is_empty() {
+                    bail!("no api key received on stdin");
+                }
+                Some(trimmed)
+            } else {
+                api_key
+            };
+            let resolved_ref = if let Some(secret) = &raw_key {
+                let home = data_home(&cli);
+                let secrets = open_vault_secrets(&home, &database, true)?
+                    .ok_or_else(|| anyhow::anyhow!("could not open local vault key"))?;
+                let vault =
+                    acedia_runtime::profiles::VaultCredentials::new(database.clone(), secrets);
+                let vault_name = acedia_runtime::profiles::profile_vault_name(&id);
+                vault
+                    .seal(&vault_name, secret)
+                    .map_err(anyhow::Error::msg)?;
+                Some(SecretRef::Vault(vault_name))
+            } else {
+                api_key_ref.as_deref().map(SecretRef::parse).transpose()?
+            };
             let profile = Profile {
                 name: id.clone(),
                 id,
                 provider: provider_kind(&provider)?,
                 model,
                 base_url: base_url.trim_end_matches('/').to_owned(),
-                api_key_ref: api_key_ref.as_deref().map(SecretRef::parse).transpose()?,
+                api_key_ref: resolved_ref,
                 headers: Default::default(),
                 pricing: Default::default(),
                 timeout_ms: 120_000,
                 priority,
                 context_window,
+                max_output_tokens,
             };
             save_profile(&database, &profile)?;
             println!("saved llm profile {}", profile.id);
@@ -660,9 +737,16 @@ fn run_llm(cli: Cli, database: Database, command: LlmCommand) -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("unknown llm profile {id}"))?;
             let profile: Profile = serde_json::from_value(document)?;
             let request = CompletionRequest::text(vec![Message::user(prompt)]);
-            let pool = Pool::new(Arc::new(HttpTransport::new(Arc::new(
-                EnvironmentCredentials,
-            ))));
+            let home = data_home(&cli);
+            let resolver: Arc<dyn acedia_llm::CredentialResolver> =
+                match open_vault_secrets(&home, &database, false)? {
+                    Some(secrets) => Arc::new(acedia_runtime::profiles::VaultCredentials::new(
+                        database.clone(),
+                        secrets,
+                    )),
+                    None => Arc::new(EnvironmentCredentials),
+                };
+            let pool = Pool::new(Arc::new(HttpTransport::new(resolver)));
             pool.upsert(profile);
             pool.set_chain("standalone", vec![id.clone()], false);
             let assignment = acedia_llm::Assignment {

@@ -1,8 +1,17 @@
-# checkpoint: data envelopes, worker loop guards, finding dedup, stateful leases and coverage frontier
+# checkpoint: input/output token limits and vault-sealed profile api keys
 
-the working tree is based on `0e22d6f`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `9802691`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## input/output token limits and vault-sealed profile api keys
+
+**model profiles previously tracked only a single context window (hardcoding `4096` output tokens on the wire) and required environment variable references instead of accepting normal api keys sealed locally.** both are now supported across `acedia-llm`, `acedia-runtime`, `acedia-ui` and `acedia-cli` without ever persisting plaintext keys.
+
+- **input and output token context limits.** [Profile](<../crates/acedia-llm/src/types.rs>) adds `max_output_tokens: Option<u32>` alongside `context_window: Option<u64>`, with `effective_max_output_tokens` applied across OpenAI chat, OpenAI Responses (`max_output_tokens`), Anthropic (`max_tokens`), and Ollama (`num_predict`) in [transport.rs](<../crates/acedia-llm/src/transport.rs>), accounted for during chain candidate filtering in [pool.rs](<../crates/acedia-llm/src/pool.rs>), exposed side-by-side in [models.rs](<../crates/acedia-ui/src/models.rs>) and [panels.rs](<../crates/acedia-ui/src/panels.rs>), and exposed via `--context-window` (`--input-tokens`) and `--max-output-tokens` (`--output-tokens`) in [main.rs](<../crates/acedia-cli/src/main.rs>) and standalone `acedia-llm`.
+- **normal api key entry sealed in aes-256-gcm vault.** [VaultCredentials](<../crates/acedia-runtime/src/profiles.rs>) resolves `vault:<name>` from `acedia.db`'s `sealed_values` (`llm_vault` namespace, decrypted with `SecretBox` under `home/keys/`) and falls back to `EnvironmentCredentials` for `env:<name>`. both `AppRuntime::open` and `acedia llm test` now use `VaultCredentials`. pasting a normal API key in the masked desktop `profile-key` input or passing `--api-key` / `--api-key-stdin` in `acedia llm add` seals the key into `vault:profile.<id>` and stores only the `vault:` reference in `llm_profiles`; deleting the profile removes its sealed vault entry via `Database::delete_sealed`.
+
+**what was observed.** [acedia-llm tests](<../crates/acedia-llm/src/transport.rs>) proved wire `max_output_tokens` enforcement and input+output candidate filtering; [acedia-runtime tests](<../crates/acedia-runtime/src/profiles.rs>) proved AES-256-GCM sealing, plaintext exclusion from profile JSON, output-limit validation, and cleanup on removal; [acedia-ui tests](<../crates/acedia-ui/src/host/selection_tests.rs>) proved masked input, vault sealing, and side-by-side input/output context editing; [acedia-cli desk tests](<../crates/acedia-cli/tests/desk.rs>) ran both a direct vault-key `llm test` and a full end-to-end loopback AI engagement (planner, worker, real HTTP target, quote-verified finding, duplicate suppression, `prove_goal`, closing lessons, settlement, main-agent chat, report, evidence check, and cross-home traffic archive).
 
 ## data envelopes, worker loop guards, finding dedup, stateful leases and coverage frontier
 
@@ -17,6 +26,10 @@ the working tree is based on `0e22d6f`, above the foundation `f90686f`. the loca
 **what was observed.** `acedia-agent` ran 118 tests (0 failures), including unit tests for all four new modules, end-to-end `AgentEngine` tests for `DataEnvelope` and all three worker loop guards (including real loopback HTTP polling and gate-constant sweeps), and runtime tests for coverage-mode `prove_goal` gating with real sealed evidence, deterministic + loopback `/v1/systemone` deduplication and fail-open behavior, and stateful lease reentry, stale reclaim, and waiter/table caps.
 
 the inventory now counts 23 implemented rows, 84 in progress and 35 planned. [u027](<feature-inventory.md>), [u030](<feature-inventory.md>), [u037](<feature-inventory.md>) and [u084](<feature-inventory.md>) bring the total to twenty-three.
+
+## public release
+
+audited the 165-file public export (excluding local hashes, skill/wordlist directories and build artifacts), scanned every file for local paths, tokens, keys and personal emails, updated [README.md](<../README.md>) and checked it with `slopshape_audit.py shape --fail-on-structural --strict` (0 cues), pushed commit `842f166` to `https://github.com/mitige/acedia.git` (`main`), verified `git clone https://github.com/mitige/acedia.git && cd acedia && ./scripts/install.sh` from a fresh clone, and reinstalled verified binaries from this checkout.
 
 ## complete hypothesis tree, capabilities, leases and egress denials
 

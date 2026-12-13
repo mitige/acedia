@@ -79,7 +79,7 @@ nix --offline develop --command cargo test --locked --offline --workspace
 
 all tests use local fixtures and loopback mocks and make no external requests. start with [crates/acedia-runtime/src/lib.rs](<crates/acedia-runtime/src/lib.rs>), which backs both [crates/acedia-cli/src/main.rs](<crates/acedia-cli/src/main.rs>) and [crates/acedia-ui/src/host.rs](<crates/acedia-ui/src/host.rs>). [acedia-core](<crates/acedia-core/src/model.rs>) holds the domain model, hypothesis engine, scope rules and sqlite store; [acedia-agent](<crates/acedia-agent/src/engine.rs>) runs model loops, data envelopes, loop guards and tools; [acedia-net](<crates/acedia-net/src/lib.rs>) handles scoped http, pacing, mitm/socks5 capture and portable archives. [docs/checkpoint.md](<docs/checkpoint.md>) logs what each increment tested and left open.
 
-`acedia-llm` keeps its own configuration separate from `acedia llm` and resolves secrets by `env:NAME` reference (or `vault:NAME` when embedded with a vault). never place raw keys in profiles, arguments or logs. the repository ships no skill playbooks or wordlists.
+`acedia-llm` keeps its own configuration separate from `acedia llm` and resolves secrets by `env:NAME` reference (or `vault:NAME` when embedded with a vault). inside `acedia`, model profiles accept both input context (`--input-tokens` / `--context-window`) and output token limits (`--output-tokens` / `--max-output-tokens`) and either an `env:NAME` reference or a normal api key pasted into the masked desktop form or `--api-key-stdin`, which is sealed locally in aes-256-gcm under `vault:profile.<id>` rather than stored in plaintext. the repository ships no skill playbooks or wordlists.
 
 ## license
 

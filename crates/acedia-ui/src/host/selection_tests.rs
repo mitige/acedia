@@ -2778,11 +2778,67 @@ fn profile_pointer_and_keyboard_save_and_reopen_offline() {
 }
 
 #[test]
-fn profile_inline_key_is_masked_and_never_queued() {
+fn profile_api_key_is_masked_sealed_in_vault_and_supports_input_output_context() {
     let mut f = fixture(TaskPhase::Paused);
     f.enter_profile();
     f.type_field("profile-key", "fixture-secret");
+    f.type_field("profile-window", "128000");
+    f.type_field("profile-output-tokens", "16384");
+    // raw api key stays masked in rendered elements, debug output, and layout json.
+    assert!(!format!("{:?}", f.shell.elements()).contains("fixture-secret"));
+    assert!(!format!("{:?}", f.shell.state.ui).contains("fixture-secret"));
+    assert!(
+        !serde_json::to_string(&f.shell.state.ui.layout())
+            .unwrap()
+            .contains("fixture-secret")
+    );
+    f.queue("profile-save");
+    assert!(f.shell.update_if(|s, _| s.poll_step()));
+    f.shell.frame(3.0);
+    assert!(!f.shell.state.ui.profile_form.open);
+
+    // profile JSON stores only vault:profile.local, never plaintext, while vault resolves the key.
+    let raw_doc = f
+        .app
+        .database()
+        .get_json("llm_profiles", "local")
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(!raw_doc.contains("fixture-secret"), "{raw_doc}");
+    assert!(raw_doc.contains("profile.local"), "{raw_doc}");
+    let saved = f.app.pool().profiles()[0].clone();
+    assert_eq!(saved.context_window, Some(128_000));
+    assert_eq!(saved.max_output_tokens, Some(16_384));
+    assert_eq!(
+        saved.api_key_ref,
+        Some(acedia_llm::SecretRef::Vault("profile.local".into()))
+    );
+    assert_eq!(
+        f.app
+            .credentials_resolver()
+            .resolve(saved.api_key_ref.as_ref().unwrap())
+            .unwrap(),
+        "fixture-secret"
+    );
+    // rendered card shows both input and output context limits.
+    let shown = f.rendered();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("128000 tokens (16384 out)")),
+        "{shown:?}"
+    );
+    // editing reloads input/output limits and refuses output > input or malformed env: ref.
+    f.click("ws-2");
+    f.click("profile-edit-local");
+    assert_eq!(f.shell.state.ui.profile_form.value(5), "128000");
+    assert_eq!(f.shell.state.ui.profile_form.value(6), "16384");
+    f.shell
+        .update(|desktop, _| desktop.ui.profile_form.clear(6));
+    f.type_field("profile-output-tokens", "200000");
     f.click("profile-save");
+    assert!(!f.shell.update_if(|s, _| s.poll_step()));
     assert!(
         f.shell
             .state
@@ -2790,18 +2846,23 @@ fn profile_inline_key_is_masked_and_never_queued() {
             .profile_form
             .notice
             .unwrap()
-            .contains("env:name")
+            .contains("cannot exceed")
     );
-    assert!(!format!("{:?}", f.shell.elements()).contains("fixture-secret"));
-    assert!(f.shell.state.ui.pending_ops.is_empty());
-    f.click("profile-cancel");
-    assert!(!f.shell.state.ui.profile_form.open);
+    f.shell.update(|desktop, _| {
+        desktop.ui.profile_form.clear(6);
+        desktop.ui.profile_form.clear(3);
+    });
+    f.type_field("profile-key", "env:1BAD");
+    f.click("profile-save");
+    assert!(!f.shell.update_if(|s, _| s.poll_step()));
     assert!(
-        f.app
-            .database()
-            .list_json("llm_profiles")
+        f.shell
+            .state
+            .ui
+            .profile_form
+            .notice
             .unwrap()
-            .is_empty()
+            .contains("api key")
     );
 }
 

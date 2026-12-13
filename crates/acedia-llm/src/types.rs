@@ -24,10 +24,15 @@ pub struct Profile {
     /// a higher priority are tried first. the head outranks every priority.
     #[serde(default)]
     pub priority: i32,
-    /// the context window of the model in tokens. a request that cannot fit
+    /// the input context window of the model in tokens. a request that cannot fit
     /// is not sent to this profile. absent means the window is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// the maximum output tokens the model may produce in one completion. when
+    /// set, requests without an explicit override use this limit and larger
+    /// overrides are capped to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
 }
 
 fn default_timeout() -> u64 {
@@ -48,6 +53,7 @@ impl Profile {
             timeout_ms: default_timeout(),
             priority: 0,
             context_window: None,
+            max_output_tokens: None,
         }
     }
 
@@ -64,6 +70,17 @@ impl Profile {
             timeout_ms: default_timeout(),
             priority: 0,
             context_window: None,
+            max_output_tokens: None,
+        }
+    }
+
+    /// resolves the output token limit for one completion call against this profile.
+    pub fn effective_max_output_tokens(&self, request_max: Option<u32>) -> u32 {
+        match (self.max_output_tokens, request_max) {
+            (Some(cap), Some(requested)) => requested.min(cap).max(1),
+            (Some(cap), None) => cap.max(1),
+            (None, Some(requested)) => requested.max(1),
+            (None, None) => 4096,
         }
     }
 
@@ -248,7 +265,7 @@ impl CompletionRequest {
             model: None,
             messages,
             tools: Vec::new(),
-            max_tokens: Some(4096),
+            max_tokens: None,
             temperature: None,
             response_format: None,
             cache_affinity: None,

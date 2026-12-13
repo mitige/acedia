@@ -1590,3 +1590,746 @@ fn cli_detects_local_nuclei_and_sets_custom_limits() {
     assert_eq!(stored.rate_limit, 15);
     assert_eq!(stored.concurrency, 6);
 }
+
+#[test]
+fn cli_adds_profile_with_input_output_context_and_vault_api_key_over_loopback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::process::Stdio;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_tx = std::sync::Arc::clone(&seen);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = stream.read(&mut buf).unwrap();
+        *seen_tx.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body = serde_json::json!({
+            "id": "resp-vault",
+            "model": "glm-5.4",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok-from-vault"}]}],
+            "usage": {"input_tokens": 9, "output_tokens": 3}
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    // add profile using normal API key via stdin + input/output token limits (no env var needed).
+    let mut child = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .env("ACEDIA_HOME", &home)
+        .env("ACEDIA_LLM_CONFIG", home.join("fixture.toml"))
+        .args([
+            "--home",
+            &home.to_string_lossy(),
+            "llm",
+            "add",
+            "--id",
+            "vanta-test",
+            "--provider",
+            "openai-responses",
+            "--model",
+            "glm-5.4",
+            "--base-url",
+            &format!("http://{addr}/v1"),
+            "--input-tokens",
+            "128000",
+            "--output-tokens",
+            "16384",
+            "--api-key-stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"sk-vault-live-test-key-42\n")
+        .unwrap();
+    let add_out = child.wait_with_output().unwrap();
+    assert!(
+        add_out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&add_out.stdout),
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    // list masks the vault key and shows input/output token limits.
+    let list_out = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .env("ACEDIA_HOME", &home)
+        .args(["--home", &home.to_string_lossy(), "llm", "list"])
+        .output()
+        .unwrap();
+    let list_text = String::from_utf8(list_out.stdout).unwrap();
+    assert!(list_out.status.success());
+    assert!(list_text.contains("128000/16384\tvault"), "{list_text}");
+    assert!(!list_text.contains("sk-vault-live-test-key-42"));
+
+    // raw key is not present in llm_profiles JSON.
+    let db = acedia_core::Database::open(home.join("acedia.db")).unwrap();
+    let stored = db
+        .get_json("llm_profiles", "vanta-test")
+        .unwrap()
+        .unwrap()
+        .to_string();
+    assert!(!stored.contains("sk-vault-live-test-key-42"), "{stored}");
+    assert!(stored.contains("profile.vanta-test"), "{stored}");
+    drop(db);
+
+    // llm test resolves the vault-sealed key automatically and sends max_output_tokens=16384.
+    let test_out = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .env("ACEDIA_HOME", &home)
+        .args([
+            "--home",
+            &home.to_string_lossy(),
+            "llm",
+            "test",
+            "vanta-test",
+            "--prompt",
+            "reply with ok",
+        ])
+        .output()
+        .unwrap();
+    let test_stdout = String::from_utf8(test_out.stdout).unwrap();
+    let test_stderr = String::from_utf8(test_out.stderr).unwrap();
+    assert!(test_out.status.success(), "{test_stdout} {test_stderr}");
+    assert!(test_stdout.contains("ok-from-vault"), "{test_stdout}");
+    server.join().unwrap();
+
+    let wire = seen.lock().unwrap().clone();
+    assert!(
+        wire.contains("authorization: Bearer sk-vault-live-test-key-42")
+            || wire.contains("Authorization: Bearer sk-vault-live-test-key-42"),
+        "{wire}"
+    );
+    assert!(wire.contains("\"max_output_tokens\":16384"), "{wire}");
+}
+
+#[test]
+fn cli_full_live_ai_pipeline_end_to_end_over_loopback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::process::Stdio;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home1");
+    let home2 = root.path().join("home2");
+    let archive_dir = root.path().join("traffic-archive");
+    let stop = Arc::new(AtomicBool::new(false));
+
+    // 1. Local loopback HTTP target server serving a provable debug secret.
+    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    target_listener.set_nonblocking(true).unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let target_url = format!("http://{target_addr}/health");
+    let target_hits = Arc::new(Mutex::new(0usize));
+    let target_hits_tx = Arc::clone(&target_hits);
+    let stop_target = Arc::clone(&stop);
+    let target_thread = std::thread::spawn(move || {
+        while !stop_target.load(Ordering::Relaxed) {
+            match target_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = vec![0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    *target_hits_tx.lock().unwrap() += 1;
+                    let body = r#"{"service":"local-lab","version":"1.0","debug_secret":"acedia-proof-token-9981"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: nginx/1.24.0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // 2. Local loopback OpenAI-Responses AI server validating Bearer vault key,
+    // max_output_tokens, DataEnvelope framing, and executing a full engagement.
+    #[derive(Default)]
+    struct AiTrack {
+        requests: usize,
+        all_auth_ok: bool,
+        all_output_limit_ok: bool,
+        planner_saw_envelope: bool,
+        worker_saw_envelope: bool,
+        chat_saw_envelope: bool,
+        planned: bool,
+        proved: bool,
+        goal_id: Option<String>,
+        exchange_id: String,
+        worker_outputs: Vec<String>,
+    }
+    let track = Arc::new(Mutex::new(AiTrack {
+        all_auth_ok: true,
+        all_output_limit_ok: true,
+        ..Default::default()
+    }));
+    let track_tx = Arc::clone(&track);
+    let stop_ai = Arc::clone(&stop);
+    let target_url_ai = target_url.clone();
+    let ai_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    ai_listener.set_nonblocking(true).unwrap();
+    let ai_addr = ai_listener.local_addr().unwrap();
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    data.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&data[..pos]).to_ascii_lowercase();
+                        for line in hdr.lines() {
+                            if let Some(rest) = line.strip_prefix("content-length:") {
+                                content_len = rest.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && data.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let end = header_end.unwrap_or(data.len());
+        let headers = String::from_utf8_lossy(&data[..end]).into_owned();
+        let body = String::from_utf8_lossy(&data[end..]).into_owned();
+        (headers, body)
+    }
+
+    fn extract_uuid_after(hay: &str, needle: &str) -> Option<String> {
+        let pos = hay.find(needle)?;
+        let rest = &hay[pos + needle.len()..];
+        let candidate: String = rest.chars().take(36).collect();
+        (candidate.len() == 36).then_some(candidate)
+    }
+
+    let ai_thread = std::thread::spawn(move || {
+        while !stop_ai.load(Ordering::Relaxed) {
+            match ai_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let (headers, body_str) = read_http_request(&mut stream);
+                    let req: serde_json::Value =
+                        serde_json::from_str(&body_str).unwrap_or_default();
+                    let auth_ok = headers
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer sk-e2e-vault-secret-99");
+                    let out_ok = req["max_output_tokens"] == 16384;
+                    let input = req["input"].as_array().cloned().unwrap_or_default();
+                    let tool_outputs: Vec<&serde_json::Value> = input
+                        .iter()
+                        .filter(|item| item["type"] == "function_call_output")
+                        .collect();
+                    let first_user = input
+                        .iter()
+                        .find(|item| item["role"] == "user")
+                        .and_then(|item| item["content"].as_str())
+                        .unwrap_or_default();
+                    let has_tools = req["tools"].as_array().is_some_and(|t| !t.is_empty());
+
+                    let reply = {
+                        let mut st = track_tx.lock().unwrap();
+                        st.requests += 1;
+                        st.all_auth_ok &= auth_ok;
+                        st.all_output_limit_ok &= out_ok;
+
+                        if first_user.contains("the operator writes to you about this task") {
+                            st.chat_saw_envelope = first_user.contains("[[ACEDIA_DATA nonce=");
+                            serde_json::json!({
+                                "id": "resp-chat",
+                                "model": "glm-5.4",
+                                "output": [{"type": "message", "content": [{"type": "output_text", "text": "main-agent-ok: 1 verified finding recorded"}]}],
+                                "usage": {"input_tokens": 70, "output_tokens": 12}
+                            })
+                        } else if !has_tools {
+                            serde_json::json!({
+                                "id": "resp-basic",
+                                "model": "glm-5.4",
+                                "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok-responses-e2e"}]}],
+                                "usage": {"input_tokens": 12, "output_tokens": 3}
+                            })
+                        } else if first_user.contains("closing round.")
+                            || first_user.contains("wrap-up round.")
+                        {
+                            if tool_outputs.is_empty() {
+                                serde_json::json!({
+                                    "id": "resp-close-1",
+                                    "model": "glm-5.4",
+                                    "output": [{
+                                        "type": "function_call",
+                                        "call_id": "call-close",
+                                        "name": "close_task",
+                                        "arguments": serde_json::json!({
+                                            "summary": "verified debug_secret exposure on loopback /health and proved goal",
+                                            "lessons": ["/health leaks debug_secret on loopback nginx lab"]
+                                        }).to_string()
+                                    }],
+                                    "usage": {"input_tokens": 80, "output_tokens": 30}
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "id": "resp-close-2",
+                                    "model": "glm-5.4",
+                                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "closing note stored"}]}],
+                                    "usage": {"input_tokens": 85, "output_tokens": 6}
+                                })
+                            }
+                        } else if first_user.contains("planning round.") {
+                            st.planner_saw_envelope = first_user.contains("[[ACEDIA_DATA nonce=");
+                            let goal_id = first_user
+                                .split("[operator (set by the operator: task, scope, constraints and goals)]:\n")
+                                .nth(1)
+                                .and_then(|rest| rest.lines().next())
+                                .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                                .and_then(|doc| {
+                                    doc["goals"]
+                                        .as_array()?
+                                        .first()?
+                                        .get("id")?
+                                        .as_str()
+                                        .map(str::to_owned)
+                                });
+                            let finding_id = extract_uuid_after(first_user, r#""finding_id":""#);
+                            if let Some(ref gid) = goal_id {
+                                st.goal_id = Some(gid.clone());
+                            }
+                            if let (Some(gid), Some(fid)) = (&goal_id, &finding_id)
+                                && !st.proved
+                                && tool_outputs.is_empty()
+                            {
+                                st.proved = true;
+                                serde_json::json!({
+                                    "id": "resp-prove",
+                                    "model": "glm-5.4",
+                                    "output": [{
+                                        "type": "function_call",
+                                        "call_id": "call-prove",
+                                        "name": "prove_goal",
+                                        "arguments": serde_json::json!({
+                                            "goal_id": gid,
+                                            "finding_id": fid
+                                        }).to_string()
+                                    }],
+                                    "usage": {"input_tokens": 110, "output_tokens": 20}
+                                })
+                            } else if !st.planned && tool_outputs.is_empty() {
+                                st.planned = true;
+                                serde_json::json!({
+                                    "id": "resp-plan",
+                                    "model": "glm-5.4",
+                                    "output": [
+                                        {
+                                            "type": "function_call",
+                                            "call_id": "call-hyp",
+                                            "name": "upsert_hypothesis",
+                                            "arguments": serde_json::json!({
+                                                "title": "health debug leak",
+                                                "hypothesis": format!("GET {target_url_ai} leaks debug_secret"),
+                                                "direction": "get /health debug_secret",
+                                                "goal_id": goal_id,
+                                                "approach": "access",
+                                                "prior": 0.65,
+                                                "falsification_test": "GET /health returns 401 or omits secret"
+                                            }).to_string()
+                                        },
+                                        {
+                                            "type": "function_call",
+                                            "call_id": "call-intent",
+                                            "name": "add_intent",
+                                            "arguments": serde_json::json!({
+                                                "intents": [{
+                                                    "summary": format!("inspect {target_url_ai} for debug secrets"),
+                                                    "body": format!("request {target_url_ai}, record fact and verified finding")
+                                                }]
+                                            }).to_string()
+                                        }
+                                    ],
+                                    "usage": {"input_tokens": 100, "output_tokens": 40}
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "id": "resp-plan-done",
+                                    "model": "glm-5.4",
+                                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "planner step finished"}]}],
+                                    "usage": {"input_tokens": 115, "output_tokens": 8}
+                                })
+                            }
+                        } else if first_user.starts_with("intent:") {
+                            st.worker_saw_envelope = first_user.contains("field=intent_context]]");
+                            match tool_outputs.len() {
+                                0 => serde_json::json!({
+                                    "id": "resp-w1",
+                                    "model": "glm-5.4",
+                                    "output": [{
+                                        "type": "function_call",
+                                        "call_id": "call-http",
+                                        "name": "http",
+                                        "arguments": serde_json::json!({"method": "GET", "url": target_url_ai}).to_string()
+                                    }],
+                                    "usage": {"input_tokens": 90, "output_tokens": 18}
+                                }),
+                                1 => {
+                                    let out0 =
+                                        tool_outputs[0]["output"].as_str().unwrap_or_default();
+                                    if let Some(eid) =
+                                        extract_uuid_after(out0, r#""exchange_id":""#)
+                                    {
+                                        st.exchange_id = eid;
+                                    }
+                                    serde_json::json!({
+                                        "id": "resp-w2",
+                                        "model": "glm-5.4",
+                                        "output": [{
+                                            "type": "function_call",
+                                            "call_id": "call-assets",
+                                            "name": "list_assets",
+                                            "arguments": "{}"
+                                        }],
+                                        "usage": {"input_tokens": 95, "output_tokens": 10}
+                                    })
+                                }
+                                2 => {
+                                    let assets: serde_json::Value = serde_json::from_str(
+                                        tool_outputs[1]["output"].as_str().unwrap_or("[]"),
+                                    )
+                                    .unwrap_or_default();
+                                    let asset_id =
+                                        assets[0]["id"].as_str().unwrap_or_default().to_owned();
+                                    let eid = st.exchange_id.clone();
+                                    serde_json::json!({
+                                        "id": "resp-w3",
+                                        "model": "glm-5.4",
+                                        "output": [
+                                            {
+                                                "type": "function_call",
+                                                "call_id": "call-fact",
+                                                "name": "record_fact",
+                                                "arguments": serde_json::json!({
+                                                    "facts": [{
+                                                        "summary": "loopback /health leaks debug_secret",
+                                                        "evidence": "\"debug_secret\":\"acedia-proof-token-9981\"",
+                                                        "confidence": "observed",
+                                                        "source": "target_response",
+                                                        "asset_ids": [asset_id]
+                                                    }]
+                                                }).to_string()
+                                            },
+                                            {
+                                                "type": "function_call",
+                                                "call_id": "call-find-1",
+                                                "name": "report_finding",
+                                                "arguments": serde_json::json!({
+                                                    "title": "unauthenticated debug secret exposure on /health",
+                                                    "class": "information_disclosure",
+                                                    "severity": "high",
+                                                    "poe": 3,
+                                                    "summary": format!("GET {target_url_ai} leaks debug_secret"),
+                                                    "evidence": ["\"debug_secret\":\"acedia-proof-token-9981\""],
+                                                    "asset_ids": [asset_id],
+                                                    "traffic_ids": [eid],
+                                                    "goal_id": st.goal_id
+                                                }).to_string()
+                                            },
+                                            {
+                                                "type": "function_call",
+                                                "call_id": "call-find-dup",
+                                                "name": "report_finding",
+                                                "arguments": serde_json::json!({
+                                                    "title": "duplicate debug secret on /health",
+                                                    "class": "Information-Disclosure",
+                                                    "severity": "high",
+                                                    "poe": 3,
+                                                    "summary": "GET /health exposes debug token",
+                                                    "evidence": ["\"debug_secret\":\"acedia-proof-token-9981\""],
+                                                    "asset_ids": [asset_id],
+                                                    "traffic_ids": [eid],
+                                                    "goal_id": st.goal_id
+                                                }).to_string()
+                                            },
+                                            {
+                                                "type": "function_call",
+                                                "call_id": "call-cov",
+                                                "name": "record_coverage",
+                                                "arguments": serde_json::json!({
+                                                    "asset_id": asset_id,
+                                                    "outcome": "tested",
+                                                    "evidence": "GET /health captured and verified"
+                                                }).to_string()
+                                            }
+                                        ],
+                                        "usage": {"input_tokens": 120, "output_tokens": 75}
+                                    })
+                                }
+                                _ => {
+                                    st.worker_outputs = tool_outputs
+                                        .iter()
+                                        .filter_map(|v| v["output"].as_str().map(str::to_owned))
+                                        .collect();
+                                    serde_json::json!({
+                                        "id": "resp-w-done",
+                                        "model": "glm-5.4",
+                                        "output": [{"type": "message", "content": [{"type": "output_text", "text": "verified finding and duplicate suppression"}]}],
+                                        "usage": {"input_tokens": 140, "output_tokens": 14}
+                                    })
+                                }
+                            }
+                        } else {
+                            serde_json::json!({
+                                "id": "resp-fallback",
+                                "model": "glm-5.4",
+                                "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                                "usage": {"input_tokens": 10, "output_tokens": 2}
+                            })
+                        }
+                    };
+                    let body = reply.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let run = |home_dir: &std::path::Path, args: &[&str], expect_ok: bool| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_acedia"))
+            .env("ACEDIA_HOME", home_dir)
+            .env("ACEDIA_LLM_CONFIG", home_dir.join("fixture.toml"))
+            .arg("--home")
+            .arg(home_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(
+            out.status.success(),
+            expect_ok,
+            "{args:?}: {stdout} {stderr}"
+        );
+        stdout
+    };
+
+    // Add vault-sealed OpenAI-Responses profile with input (128k) and output (16k) token limits.
+    let mut add = Command::new(env!("CARGO_BIN_EXE_acedia"))
+        .env("ACEDIA_HOME", &home)
+        .args([
+            "--home",
+            &home.to_string_lossy(),
+            "llm",
+            "add",
+            "--id",
+            "vanta-e2e",
+            "--provider",
+            "openai-responses",
+            "--model",
+            "glm-5.4",
+            "--base-url",
+            &format!("http://{ai_addr}/v1"),
+            "--input-tokens",
+            "128000",
+            "--output-tokens",
+            "16384",
+            "--api-key-stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"sk-e2e-vault-secret-99\n")
+        .unwrap();
+    assert!(add.wait_with_output().unwrap().status.success());
+
+    // Direct basic AI test via `acedia llm test`.
+    let llm_ok = run(
+        &home,
+        &["llm", "test", "vanta-e2e", "--prompt", "reply with ok"],
+        true,
+    );
+    assert!(llm_ok.contains("ok-responses-e2e"), "{llm_ok}");
+
+    // Create authorized loopback task, bind profile, reject out-of-scope target intent, start.
+    let created = run(
+        &home,
+        &[
+            "task",
+            "new",
+            "--title",
+            "loopback-e2e",
+            "--company",
+            "lab",
+            "--allow",
+            "127.0.0.1",
+            "--authorized",
+            "--objective",
+            "prove exposed debug_secret on 127.0.0.1",
+        ],
+        true,
+    );
+    let task_id = created
+        .split_whitespace()
+        .find(|w| w.len() == 36 && w.chars().filter(|c| *c == '-').count() == 4)
+        .expect("task uuid")
+        .to_owned();
+    run(
+        &home,
+        &["task", "models", &task_id, "--profile", "vanta-e2e"],
+        true,
+    );
+    run(
+        &home,
+        &[
+            "task",
+            "intent",
+            &task_id,
+            "--summary",
+            "probe out of scope",
+            "--target",
+            "outside.example.test",
+        ],
+        false,
+    );
+    run(&home, &["task", "start", &task_id], true);
+
+    // Step 1: Planner -> Worker -> real HTTP -> fact -> verified finding -> duplicate suppression -> coverage.
+    let s1 = run(&home, &["task", "step", &task_id], true);
+    assert!(
+        s1.contains("planninground") && s1.contains("workerfinished"),
+        "{s1}"
+    );
+
+    // Step 2: Planner calls prove_goal.
+    let s2 = run(&home, &["task", "step", &task_id], true);
+    assert!(s2.contains("planninground"), "{s2}");
+
+    // Step 3: Closing round records summary + lessons and settles task to done.
+    let s3 = run(&home, &["task", "step", &task_id], true);
+    assert!(s3.contains("tasksettled") && s3.contains("done"), "{s3}");
+
+    // Main-agent chat, context telemetry, coverage, outcome, report, evidence, traffic archive.
+    let chat = run(
+        &home,
+        &[
+            "task",
+            "chat",
+            &task_id,
+            "--text",
+            "summarize verified findings",
+        ],
+        true,
+    );
+    assert!(chat.contains("main-agent-ok"), "{chat}");
+
+    let ctx = run(&home, &["llm", "context", "--limit", "20"], true);
+    assert!(ctx.contains("vanta-e2e"), "{ctx}");
+
+    let cov = run(&home, &["task", "coverage", &task_id], true);
+    assert!(
+        cov.to_lowercase().contains("covered") || cov.to_lowercase().contains("complete"),
+        "{cov}"
+    );
+
+    let outcome = run(&home, &["task", "outcome", &task_id], true);
+    assert!(outcome.contains("debug_secret"), "{outcome}");
+
+    let rep = run(&home, &["task", "report", &task_id], true);
+    assert!(rep.to_lowercase().contains("report"), "{rep}");
+
+    let ev = run(&home, &["evidence", "check"], true);
+    let ev_json: serde_json::Value = serde_json::from_str(&ev).unwrap();
+    assert!(ev_json["records"].as_u64().unwrap_or(0) >= 1, "{ev}");
+
+    run(
+        &home,
+        &[
+            "traffic",
+            "export-archive",
+            &archive_dir.to_string_lossy(),
+            "--host",
+            "127.0.0.1",
+        ],
+        true,
+    );
+    run(
+        &home2,
+        &["traffic", "import-archive", &archive_dir.to_string_lossy()],
+        true,
+    );
+    let t2 = run(&home2, &["traffic", "list"], true);
+    assert!(t2.contains("127.0.0.1"), "{t2}");
+
+    stop.store(true, Ordering::Relaxed);
+    target_thread.join().unwrap();
+    ai_thread.join().unwrap();
+
+    let st = track.lock().unwrap();
+    assert!(
+        st.requests >= 8,
+        "expected full multi-turn AI session, got {}",
+        st.requests
+    );
+    assert!(
+        st.all_auth_ok,
+        "every AI call must carry Bearer key from AES-256-GCM vault"
+    );
+    assert!(
+        st.all_output_limit_ok,
+        "every AI call must send max_output_tokens=16384"
+    );
+    assert!(st.planner_saw_envelope, "planner must receive DataEnvelope");
+    assert!(st.worker_saw_envelope, "worker must receive DataEnvelope");
+    assert!(
+        st.chat_saw_envelope,
+        "main agent chat must receive DataEnvelope"
+    );
+    assert!(
+        *target_hits.lock().unwrap() >= 1,
+        "worker must hit real loopback target"
+    );
+    let joined = st.worker_outputs.join("\n");
+    assert!(joined.contains("\"verified_quotes\":true"), "{joined}");
+    assert!(
+        joined.contains("\"duplicate\":true") && joined.contains("\"source\":\"fingerprint\""),
+        "{joined}"
+    );
+}

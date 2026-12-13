@@ -186,6 +186,7 @@ pub struct ModelView {
     pub cooldown_ms: i64,
     pub priority: i32,
     pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u32>,
     /// how many calls to this profile were measured, and the mean size of
     /// one call in bytes.
     pub context_calls: u64,
@@ -791,6 +792,7 @@ impl AppState {
                 cooldown_ms: 0,
                 priority: 5,
                 context_window: Some(128_000),
+                max_output_tokens: Some(16_384),
                 context_calls: 2,
                 context_bytes: 9_100,
                 cache_read_percent: 40,
@@ -806,6 +808,7 @@ impl AppState {
                 cooldown_ms: 0,
                 priority: 0,
                 context_window: None,
+                max_output_tokens: None,
                 context_calls: 0,
                 context_bytes: 0,
                 cache_read_percent: 0,

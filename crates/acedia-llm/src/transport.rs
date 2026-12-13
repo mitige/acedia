@@ -365,13 +365,15 @@ impl Transport for HttpTransport {
         request: &CompletionRequest,
     ) -> Result<Completion, LlmError> {
         let model = request.model.as_deref().unwrap_or(&profile.model);
+        let mut effective = request.clone();
+        effective.max_tokens = Some(profile.effective_max_output_tokens(request.max_tokens));
         match profile.provider {
             ProviderKind::Anthropic => {
                 let response = self
                     .send(
                         profile,
                         "/v1/messages",
-                        anthropic_body(model, request),
+                        anthropic_body(model, &effective),
                         true,
                     )
                     .await?;
@@ -379,13 +381,18 @@ impl Transport for HttpTransport {
             }
             ProviderKind::Ollama => {
                 let response = self
-                    .send(profile, "/api/chat", ollama_body(model, request), false)
+                    .send(profile, "/api/chat", ollama_body(model, &effective), false)
                     .await?;
                 decode_ollama(response, model)
             }
             ProviderKind::OpenAiResponses => {
                 let response = self
-                    .send(profile, "/responses", responses_body(model, request), false)
+                    .send(
+                        profile,
+                        "/responses",
+                        responses_body(model, &effective),
+                        false,
+                    )
                     .await?;
                 decode_responses(response, model)
             }
@@ -394,7 +401,7 @@ impl Transport for HttpTransport {
                     .send(
                         profile,
                         "/chat/completions",
-                        openai_chat_body(model, request),
+                        openai_chat_body(model, &effective),
                         false,
                     )
                     .await?;
@@ -970,5 +977,70 @@ mod tests {
             SecretRef::parse("env:LOCAL_TEST_KEY").unwrap(),
             SecretRef::Environment("LOCAL_TEST_KEY".into())
         );
+    }
+
+    #[tokio::test]
+    async fn profile_max_output_tokens_sets_and_caps_wire_output_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&captured);
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap();
+                sink.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let body = json!({
+                    "id": "resp-1",
+                    "model": "glm-5.4",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                    "usage": {"input_tokens": 5, "output_tokens": 2}
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let creds =
+            Arc::new(CompositeCredentials::default().with_vault("profile.glm", "vault-secret-123"));
+        let transport = HttpTransport::new(creds);
+        let mut profile = Profile::ollama("glm", "glm-5.4", &format!("http://{addr}/v1"));
+        profile.provider = ProviderKind::OpenAiResponses;
+        profile.api_key_ref = Some(SecretRef::Vault("profile.glm".into()));
+        profile.context_window = Some(128_000);
+        profile.max_output_tokens = Some(16_384);
+
+        // request without explicit max_tokens uses profile.max_output_tokens (16384).
+        let req1 = CompletionRequest::text(vec![Message::user("hi")]);
+        assert_eq!(
+            transport.complete(&profile, &req1).await.unwrap().content,
+            "ok"
+        );
+
+        // request asking for more than profile.max_output_tokens is capped to 16384.
+        let mut req2 = CompletionRequest::text(vec![Message::user("hi")]);
+        req2.max_tokens = Some(32_000);
+        assert_eq!(
+            transport.complete(&profile, &req2).await.unwrap().content,
+            "ok"
+        );
+
+        let wires = captured.lock().unwrap();
+        assert_eq!(wires.len(), 2);
+        for wire in wires.iter() {
+            assert!(
+                wire.contains("authorization: Bearer vault-secret-123")
+                    || wire.contains("Authorization: Bearer vault-secret-123"),
+                "{wire}"
+            );
+            assert!(wire.contains("\"max_output_tokens\":16384"), "{wire}");
+        }
     }
 }

@@ -4,7 +4,7 @@ use crate::state::{AppState, ModelView, UiOp};
 use crate::tokens::{FONT_LABEL, FONT_MONO, Theme};
 use crate::view::{UiHostState, action, body_text, chip, hairline, queued_chip};
 use acedia_llm::{Profile, ProviderKind};
-use acedia_runtime::{AppRuntime, profiles::desktop_profile};
+use acedia_runtime::{AppRuntime, profiles::desktop_profile_with_secret};
 use rune::{El, TextEdit, col, row, text, text_input};
 
 const UNAVAILABLE: &str = "local storage unavailable; reopen the desktop to manage profiles";
@@ -22,9 +22,9 @@ fn remaining(milliseconds: i64) -> String {
 pub(crate) struct ProfileForm {
     pub open: bool,
     provider: Option<ProviderKind>,
-    /// id, model, base url, key reference, priority, context window.
-    fields: [TextEdit; 6],
-    pending: Option<Profile>,
+    /// id, model, base url, api key / ref, priority, input context window, max output tokens.
+    fields: [TextEdit; 7],
+    pending: Option<(Profile, Option<String>)>,
     /// the saved profile an open form is replacing, when it is an edit.
     editing: Option<Profile>,
     pub notice: Option<&'static str>,
@@ -52,7 +52,7 @@ impl ProfileForm {
     }
 
     /// opens the form on a saved profile. the id is kept, because tasks name
-    /// a profile by it, and the key field shows the stored reference.
+    /// a profile by it, and the key field shows the stored reference (masked).
     pub fn edit(&mut self, profile: &Profile) {
         self.start();
         self.editing = Some(profile.clone());
@@ -73,6 +73,10 @@ impl ProfileForm {
         self.fields[5].text = profile
             .context_window
             .map(|window| window.to_string())
+            .unwrap_or_default();
+        self.fields[6].text = profile
+            .max_output_tokens
+            .map(|tokens| tokens.to_string())
             .unwrap_or_default();
     }
 
@@ -96,9 +100,9 @@ impl ProfileForm {
         self.provider.unwrap_or(ProviderKind::OpenAi)
     }
 
-    fn profile(&self) -> Result<Profile, &'static str> {
-        let [id, model, base, credential, priority, window] = &self.fields;
-        let mut profile = desktop_profile(
+    fn profile(&self) -> Result<(Profile, Option<String>), &'static str> {
+        let [id, model, base, credential, priority, window, output] = &self.fields;
+        let (mut profile, secret) = desktop_profile_with_secret(
             &id.text,
             self.provider(),
             &model.text,
@@ -125,10 +129,28 @@ impl ProfileForm {
                     .parse::<u64>()
                     .ok()
                     .filter(|tokens| *tokens > 0)
-                    .ok_or("context window must be a whole number of tokens")?,
+                    .ok_or("input context window must be a whole number of tokens")?,
             )
         };
-        Ok(profile)
+        profile.max_output_tokens = if output.text.trim().is_empty() {
+            None
+        } else {
+            Some(
+                output
+                    .text
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|tokens| *tokens > 0)
+                    .ok_or("output token limit must be a whole number of tokens")?,
+            )
+        };
+        if let (Some(win), Some(out)) = (profile.context_window, profile.max_output_tokens)
+            && u64::from(out) > win
+        {
+            return Err("output token limit cannot exceed the input context window");
+        }
+        Ok((profile, secret))
     }
 }
 
@@ -151,6 +173,7 @@ impl AppState {
                 let mut view = ModelView {
                     priority: profile.priority,
                     context_window: profile.context_window,
+                    max_output_tokens: profile.max_output_tokens,
                     context_calls: 0,
                     context_bytes: 0,
                     cache_read_percent: 0,
@@ -223,8 +246,8 @@ impl AppState {
             return;
         }
         match form.profile() {
-            Ok(profile) => {
-                form.pending = Some(profile);
+            Ok(pending) => {
+                form.pending = Some(pending);
                 self.pending_ops.push(UiOp::SaveProfile);
             }
             Err(reason) => form.notice = Some(reason),
@@ -239,10 +262,10 @@ impl AppState {
 
     pub(crate) fn save_profile(&mut self, runtime: Option<&AppRuntime>) {
         let form = &mut self.profile_form;
-        let Some(profile) = form.pending.take() else {
+        let Some((profile, secret)) = form.pending.take() else {
             return;
         };
-        if !form.open || form.profile().as_ref() != Ok(&profile) {
+        if !form.open || form.profile().as_ref() != Ok(&(profile.clone(), secret.clone())) {
             form.notice = Some("settings changed; review and save again");
             return;
         }
@@ -254,8 +277,10 @@ impl AppState {
         // adds one, and never replaces a profile that appeared since.
         let editing = form.editing.take();
         let saved = match &editing {
-            Some(previous) => runtime.edit_desktop_profile(previous, profile),
-            None => runtime.add_desktop_profile(profile),
+            Some(previous) => {
+                runtime.edit_desktop_profile_with_key(previous, profile, secret.as_deref())
+            }
+            None => runtime.add_desktop_profile_with_key(profile, secret.as_deref()),
         };
         if let Err(reason) = saved {
             form.editing = editing;
@@ -370,68 +395,113 @@ pub(crate) fn controls<S: UiHostState>(state: &AppState, theme: Theme) -> El {
             ProviderKind::Anthropic => "https://provider.example",
             _ => "https://provider.example/v1",
         };
-        for (index, (key, label, hint)) in [
-            ("profile-id", "profile id", "unique lowercase id"),
-            ("profile-model", "model", "exact model id"),
-            ("profile-base", "base url", base_hint),
-            ("profile-key", "key reference (optional)", "env:name"),
+        let field_box =
+            |index: usize, key: &'static str, label: &'static str, hint: &str, secure: bool| {
+                let edit = &form.fields[index];
+                let field = text_input(edit, FONT_MONO)
+                    .single_line()
+                    .key(key)
+                    .label(label)
+                    .w_full()
+                    .h(32.0)
+                    .px(8.0)
+                    .py(8.0)
+                    .radius(5.0)
+                    .fill(theme.alt)
+                    .border(
+                        1.0,
+                        if edit.focused {
+                            theme.focus
+                        } else {
+                            theme.border
+                        },
+                    )
+                    .color(theme.ink)
+                    .placeholder(hint, theme.secondary)
+                    .on_edit(move |s: &mut S| &mut s.ui_mut().profile_form.fields[index]);
+                col()
+                    .w_full()
+                    .gap(3.0)
+                    .child(text(label).font(FONT_LABEL).color(theme.secondary))
+                    .child(if secure { field.secure() } else { field })
+            };
+        for (index, (key, label, hint, secure)) in [
+            ("profile-id", "profile id", "unique lowercase id", false),
+            ("profile-model", "model", "exact model id", false),
+            ("profile-base", "base url", base_hint, false),
+            (
+                "profile-key",
+                "api key or env:name (optional)",
+                "paste api key or env:name",
+                true,
+            ),
             (
                 "profile-priority",
                 "priority (optional)",
                 "higher is tried first after the head",
-            ),
-            (
-                "profile-window",
-                "context window in tokens (optional)",
-                "a request that cannot fit is not sent",
+                false,
             ),
         ]
         .into_iter()
         .enumerate()
         {
-            let edit = &form.fields[index];
-            let field = text_input(edit, FONT_MONO)
-                .single_line()
-                .key(key)
-                .label(label)
-                .w_full()
-                .h(32.0)
-                .px(8.0)
-                .py(8.0)
-                .radius(5.0)
-                .fill(theme.alt)
-                .border(
-                    1.0,
-                    if edit.focused {
-                        theme.focus
-                    } else {
-                        theme.border
-                    },
-                )
-                .color(theme.ink)
-                .placeholder(hint, theme.secondary)
-                .on_edit(move |s: &mut S| &mut s.ui_mut().profile_form.fields[index]);
-            content = content.child(
-                col()
-                    .w_full()
-                    .gap(3.0)
-                    .child(text(label).font(FONT_LABEL).color(theme.secondary))
-                    .child(if index == 3 { field.secure() } else { field }),
-            );
+            content = content.child(field_box(index, key, label, hint, secure));
         }
-        content = content.child(body_text("use an environment variable reference, never an api key. saving does not contact the provider.", theme))
-            .child(row().gap(5.0).flex_wrap()
-                .child(action::<S>(chip(
-                    "profile-save",
-                    if form.is_editing() {
-                        "save changes"
-                    } else {
-                        "save profile"
-                    },
-                    true,
-                    theme,
-                ), AppState::queue_profile))
-                .child(action::<S>(chip("profile-cancel", "cancel", false, theme), AppState::cancel_profile)));
+        // input and output token context limits side by side to keep the form compact.
+        content = content.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    field_box(
+                        5,
+                        "profile-window",
+                        "input context (tokens)",
+                        "e.g. 128000",
+                        false,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .child(
+                    field_box(
+                        6,
+                        "profile-output-tokens",
+                        "output limit (tokens)",
+                        "e.g. 16384",
+                        false,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0),
+                ),
+        );
+        content = content
+            .child(body_text(
+                "api keys are sealed locally in aes-256-gcm (or use env:name). saving does not contact the provider.",
+                theme,
+            ))
+            .child(
+                row()
+                    .gap(5.0)
+                    .flex_wrap()
+                    .child(action::<S>(
+                        chip(
+                            "profile-save",
+                            if form.is_editing() {
+                                "save changes"
+                            } else {
+                                "save profile"
+                            },
+                            true,
+                            theme,
+                        ),
+                        AppState::queue_profile,
+                    ))
+                    .child(action::<S>(
+                        chip("profile-cancel", "cancel", false, theme),
+                        AppState::cancel_profile,
+                    )),
+            );
     } else {
         content = content.child(
             row()

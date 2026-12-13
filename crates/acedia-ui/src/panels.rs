@@ -1638,14 +1638,15 @@ fn models<S: UiHostState>(state: &AppState, theme: Theme) -> rune::El {
                     theme,
                 ))
                 .child(key_value(
-                    "priority / context window",
-                    &format!(
-                        "{} / {}",
-                        model.priority,
-                        model
-                            .context_window
-                            .map_or("unknown".to_owned(), |window| format!("{window} tokens"))
-                    ),
+                    "priority / context",
+                    &match (model.context_window, model.max_output_tokens) {
+                        (Some(window), Some(out)) => {
+                            format!("{} / {window} tokens ({out} out)", model.priority)
+                        }
+                        (Some(window), None) => format!("{} / {window} tokens", model.priority),
+                        (None, Some(out)) => format!("{} / unknown ({out} out)", model.priority),
+                        (None, None) => format!("{} / unknown", model.priority),
+                    },
                     theme,
                 ))
                 .child(key_value(

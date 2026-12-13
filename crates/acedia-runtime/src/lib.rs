@@ -169,6 +169,7 @@ impl BreakerSetting {
 #[derive(Clone)]
 pub struct AppRuntime {
     database: Database,
+    secrets: SecretBox,
     revision: Arc<Mutex<u64>>,
     observed_holds: Arc<Mutex<BTreeMap<Id, Id>>>,
     pub workspace: Arc<RwLock<Workspace>>,
@@ -187,12 +188,7 @@ pub struct AppRuntime {
 
 impl AppRuntime {
     pub fn open(home: impl Into<PathBuf>) -> Result<Self, RuntimeError> {
-        Self::open_with(
-            home,
-            Arc::new(acedia_llm::HttpTransport::new(Arc::new(
-                acedia_llm::EnvironmentCredentials,
-            ))),
-        )
+        Self::open_internal(home.into(), None)
     }
 
     /// the same runtime with an injected transport, used by tests and embedders.
@@ -200,7 +196,13 @@ impl AppRuntime {
         home: impl Into<PathBuf>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, RuntimeError> {
-        let home = home.into();
+        Self::open_internal(home.into(), Some(transport))
+    }
+
+    fn open_internal(
+        home: PathBuf,
+        transport: Option<Arc<dyn Transport>>,
+    ) -> Result<Self, RuntimeError> {
         let keys = home.join("keys");
         std::fs::create_dir_all(&home).map_err(|error| RuntimeError::Message(error.to_string()))?;
         #[cfg(unix)]
@@ -219,6 +221,11 @@ impl AppRuntime {
             SecretBox::load_or_create(&keys)?
         };
         let database = database.with_workspace_key(secrets.clone());
+        let transport = transport.unwrap_or_else(|| {
+            Arc::new(acedia_llm::HttpTransport::new(Arc::new(
+                profiles::VaultCredentials::new(database.clone(), secrets.clone()),
+            )))
+        });
         let (revision, mut workspace) = database
             .load_workspace_at(WORKSPACE_ID)?
             .unwrap_or_default();
@@ -378,7 +385,7 @@ impl AppRuntime {
             // the tools then return their capability error.
             .with_execution(execution.backend())
             .with_nuclei(nuclei)
-            .with_storage(database.clone(), secrets)
+            .with_storage(database.clone(), secrets.clone())
             .with_report_target(WORKSPACE_ID, Arc::clone(&revision))
             .with_evidence(evidence)
             .with_run_root(home.join("tasks"), home.join("spill"))
@@ -419,6 +426,7 @@ impl AppRuntime {
         }
         let runtime = Self {
             database,
+            secrets,
             revision,
             observed_holds: Arc::new(Mutex::new(observed_holds)),
             workspace,

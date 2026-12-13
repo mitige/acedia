@@ -635,6 +635,15 @@ impl Database {
             .optional()?)
     }
 
+    pub fn delete_sealed(&self, namespace: &str, name: &str) -> Result<(), StoreError> {
+        let connection = self.connection.lock();
+        connection.execute(
+            "delete from sealed_values where namespace=?1 and name=?2",
+            params![namespace, name],
+        )?;
+        Ok(())
+    }
+
     // tool event storage and replay live in store::activity.
 
     /// the names of sealed values in a namespace; ciphertext is never returned.

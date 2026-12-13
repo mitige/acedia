@@ -1,17 +1,116 @@
 #![forbid(unsafe_code)]
 
-//! Local desktop configuration only. Saving or checking a profile must not
-//! resolve a credential, contact a provider or change an existing task chain.
+//! Local desktop configuration and AES-256-GCM vault credential storage.
+//! Saving or checking a profile must not contact a provider or change an
+//! existing task chain. Raw API keys are sealed in `sealed_values` under
+//! `llm_vault` and referenced from profiles as `vault:profile.<id>`, never
+//! written in plaintext to profile JSON, audit logs, or snapshots.
 use crate::AppRuntime;
-use acedia_llm::{Profile, ProviderKind, SecretRef};
+use acedia_core::Database;
+use acedia_core::guard::SecretBox;
+use acedia_llm::{
+    CredentialResolver, EnvironmentCredentials, LlmError, Profile, ProviderKind, SecretRef,
+};
+use std::sync::Arc;
 use url::Url;
+
+pub const LLM_VAULT_NAMESPACE: &str = "llm_vault";
 
 const BAD_BASE: &str =
     "enter an https base url or loopback http, without credentials, query or fragment";
-const BAD_KEY: &str = "use env:name for a variable reference, not a key, or leave it blank";
+const BAD_KEY: &str =
+    "enter a valid api key, env:name, or vault:name without spaces, or leave it blank";
+const BAD_OUTPUT: &str = "output token limit cannot exceed the input context window";
 const DUPLICATE: &str = "profile id already exists; choose a different id";
 const CHANGED: &str = "the profile changed since it was read; reopen and review it";
 const STORE_FAILURE: &str = "could not save the profile; check local storage";
+
+pub fn profile_vault_name(profile_id: &str) -> String {
+    format!("profile.{profile_id}")
+}
+
+/// resolves `env:name` from the process environment and `vault:name` from
+/// `acedia.db`'s AES-256-GCM `sealed_values` vault using the home's master key.
+#[derive(Clone)]
+pub struct VaultCredentials {
+    database: Database,
+    secrets: SecretBox,
+}
+
+impl VaultCredentials {
+    pub fn new(database: Database, secrets: SecretBox) -> Self {
+        Self { database, secrets }
+    }
+
+    pub fn seal(&self, name: &str, secret: &str) -> Result<(), &'static str> {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        {
+            return Err(BAD_KEY);
+        }
+        let secret = secret.trim();
+        if secret.is_empty()
+            || secret.len() > 4096
+            || secret.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(BAD_KEY);
+        }
+        let aad = format!("{LLM_VAULT_NAMESPACE}.{name}");
+        let sealed = self
+            .secrets
+            .seal(&aad, secret.as_bytes())
+            .map_err(|_| STORE_FAILURE)?;
+        self.database
+            .seal(LLM_VAULT_NAMESPACE, name, &sealed)
+            .map_err(|_| STORE_FAILURE)
+    }
+
+    pub fn delete(&self, name: &str) -> Result<(), &'static str> {
+        self.database
+            .delete_sealed(LLM_VAULT_NAMESPACE, name)
+            .map_err(|_| STORE_FAILURE)
+    }
+}
+
+impl CredentialResolver for VaultCredentials {
+    fn resolve(&self, reference: &SecretRef) -> Result<String, LlmError> {
+        match reference {
+            SecretRef::Environment(_) => EnvironmentCredentials.resolve(reference),
+            SecretRef::Vault(name) => {
+                let ciphertext = self
+                    .database
+                    .unseal(LLM_VAULT_NAMESPACE, name)
+                    .map_err(|_| {
+                        LlmError::Credential(format!("vault:{name} could not be read from vault"))
+                    })?
+                    .ok_or_else(|| {
+                        LlmError::Credential(format!("vault:{name} is not stored in this home"))
+                    })?;
+                let aad = format!("{LLM_VAULT_NAMESPACE}.{name}");
+                let bytes = self.secrets.open(&aad, &ciphertext).map_err(|_| {
+                    LlmError::Credential(format!("vault:{name} failed vault decryption"))
+                })?;
+                let value = String::from_utf8(bytes).map_err(|_| {
+                    LlmError::Credential(format!("vault:{name} is not valid utf-8"))
+                })?;
+                if value.trim().is_empty() {
+                    return Err(LlmError::Credential(format!("vault:{name} is empty")));
+                }
+                Ok(value)
+            }
+        }
+    }
+}
+
+fn valid_vault_name(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
 
 fn validate(profile: &Profile) -> Result<(), &'static str> {
     let id = &profile.id;
@@ -61,21 +160,67 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
         return Err(BAD_BASE);
     }
     if let Some(reference) = &profile.api_key_ref {
-        let SecretRef::Environment(name) = reference else {
-            return Err(BAD_KEY);
-        };
-        if !(1..=128).contains(&name.len())
-            || name.as_bytes()[0].is_ascii_digit()
-            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        match reference {
+            SecretRef::Environment(name) => {
+                if !(1..=128).contains(&name.len())
+                    || name.as_bytes()[0].is_ascii_digit()
+                    || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    return Err(BAD_KEY);
+                }
+            }
+            SecretRef::Vault(name) => {
+                if !valid_vault_name(name) {
+                    return Err(BAD_KEY);
+                }
+            }
+        }
+    }
+    if let Some(out) = profile.max_output_tokens {
+        if out == 0 {
+            return Err("output token limit must be a positive whole number");
+        }
+        if let Some(window) = profile.context_window
+            && u64::from(out) > window
         {
-            return Err(BAD_KEY);
+            return Err(BAD_OUTPUT);
         }
     }
     Ok(())
 }
 
-/// The credential field accepts a reference only. Preserve case in the model,
-/// endpoint path and environment variable name even in the lowercase desktop.
+/// Parses a desktop profile whose credential input may be blank (keyless),
+/// `env:NAME`, `vault:NAME`, or a normal raw API key. When a raw API key is
+/// given, it is returned separately to be sealed in the AES-256-GCM vault and
+/// the profile itself stores only `vault:profile.<id>`.
+pub fn desktop_profile_with_secret(
+    id: &str,
+    provider: ProviderKind,
+    model: &str,
+    base: &str,
+    credential: &str,
+) -> Result<(Profile, Option<String>), &'static str> {
+    let mut profile = Profile::ollama(id.trim(), model.trim(), base.trim());
+    profile.provider = provider;
+    let raw = credential.trim();
+    let mut secret_to_seal = None;
+    if !raw.is_empty() {
+        if raw.starts_with("env:") || raw.starts_with("vault:") {
+            profile.api_key_ref = Some(SecretRef::parse(raw).map_err(|_| BAD_KEY)?);
+        } else {
+            if raw.len() > 4096 || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(BAD_KEY);
+            }
+            profile.api_key_ref = Some(SecretRef::Vault(profile_vault_name(&profile.id)));
+            secret_to_seal = Some(raw.to_owned());
+        }
+    }
+    validate(&profile)?;
+    Ok((profile, secret_to_seal))
+}
+
+/// Reference-only profile builder (`env:name`, `vault:name`, or blank).
+/// Rejects raw inline keys so callers that cannot seal a key never persist one.
 pub fn desktop_profile(
     id: &str,
     provider: ProviderKind,
@@ -83,17 +228,43 @@ pub fn desktop_profile(
     base: &str,
     credential: &str,
 ) -> Result<Profile, &'static str> {
-    let mut profile = Profile::ollama(id.trim(), model.trim(), base.trim());
-    profile.provider = provider;
-    if !credential.trim().is_empty() {
-        profile.api_key_ref = Some(SecretRef::parse(credential.trim()).map_err(|_| BAD_KEY)?);
+    let (profile, secret) = desktop_profile_with_secret(id, provider, model, base, credential)?;
+    if secret.is_some() {
+        return Err(BAD_KEY);
     }
-    validate(&profile)?;
     Ok(profile)
 }
 
 impl AppRuntime {
+    /// credential resolver backed by this home's AES-256-GCM vault plus env vars.
+    pub fn credentials_resolver(&self) -> Arc<dyn CredentialResolver> {
+        Arc::new(VaultCredentials::new(
+            self.database.clone(),
+            self.secrets.clone(),
+        ))
+    }
+
+    /// vault helper for sealing or deleting profile API keys in this home.
+    pub fn vault(&self) -> VaultCredentials {
+        VaultCredentials::new(self.database.clone(), self.secrets.clone())
+    }
+
     pub fn add_desktop_profile(&self, profile: Profile) -> Result<(), &'static str> {
+        self.add_desktop_profile_with_key(profile, None)
+    }
+
+    /// adds a profile and, when `raw_key` is supplied, seals it into the local
+    /// AES-256-GCM vault under `profile.<id>`. profile JSON stores only the
+    /// `vault:` reference and never the raw key.
+    pub fn add_desktop_profile_with_key(
+        &self,
+        mut profile: Profile,
+        raw_key: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let vault_name = profile_vault_name(&profile.id);
+        if raw_key.is_some() {
+            profile.api_key_ref = Some(SecretRef::Vault(vault_name.clone()));
+        }
         validate(&profile)?;
         if self
             .pool
@@ -103,13 +274,24 @@ impl AppRuntime {
         {
             return Err(DUPLICATE);
         }
+        if let Some(secret) = raw_key {
+            self.vault().seal(&vault_name, secret)?;
+        }
         let document = serde_json::to_value(&profile).map_err(|_| STORE_FAILURE)?;
-        if !self
-            .database
-            .insert_profile(&profile.id, &document)
-            .map_err(|_| STORE_FAILURE)?
-        {
-            return Err(DUPLICATE);
+        match self.database.insert_profile(&profile.id, &document) {
+            Ok(true) => {}
+            Ok(false) => {
+                if raw_key.is_some() {
+                    let _ = self.vault().delete(&vault_name);
+                }
+                return Err(DUPLICATE);
+            }
+            Err(_) => {
+                if raw_key.is_some() {
+                    let _ = self.vault().delete(&vault_name);
+                }
+                return Err(STORE_FAILURE);
+            }
         }
         self.pool.upsert(profile);
         Ok(())
@@ -123,6 +305,19 @@ impl AppRuntime {
         previous: &Profile,
         profile: Profile,
     ) -> Result<(), &'static str> {
+        self.edit_desktop_profile_with_key(previous, profile, None)
+    }
+
+    pub fn edit_desktop_profile_with_key(
+        &self,
+        previous: &Profile,
+        mut profile: Profile,
+        raw_key: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let vault_name = profile_vault_name(&profile.id);
+        if raw_key.is_some() {
+            profile.api_key_ref = Some(SecretRef::Vault(vault_name.clone()));
+        }
         validate(&profile)?;
         if !previous.id.eq_ignore_ascii_case(&profile.id) {
             return Err("a profile keeps its id; add a new profile to rename it");
@@ -145,12 +340,19 @@ impl AppRuntime {
             Ok(false) => return Err(CHANGED),
             Err(_) => return Err(STORE_FAILURE),
         }
+        if let Some(secret) = raw_key {
+            self.vault().seal(&vault_name, secret)?;
+        } else if previous.api_key_ref == Some(SecretRef::Vault(vault_name.clone()))
+            && profile.api_key_ref != Some(SecretRef::Vault(vault_name.clone()))
+        {
+            let _ = self.vault().delete(&vault_name);
+        }
         self.pool.upsert(profile);
         Ok(())
     }
 
-    /// removes a saved profile. a profile that a task names stays: its chain
-    /// would silently lose a model. remove it from that task first.
+    /// removes a saved profile and any sealed vault key owned by it. a profile
+    /// that a task names stays: its chain would silently lose a model.
     pub fn remove_desktop_profile(&self, profile: &Profile) -> Result<(), &'static str> {
         let assigned: Vec<String> = self
             .workspace
@@ -181,6 +383,7 @@ impl AppRuntime {
             Ok(false) => return Err(CHANGED),
             Err(_) => return Err(STORE_FAILURE),
         }
+        let _ = self.vault().delete(&profile_vault_name(&profile.id));
         self.pool.remove(&profile.id);
         Ok(())
     }
@@ -228,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn refuse_inline_keys_and_ambiguous_endpoints() {
+    fn refuse_invalid_references_and_ambiguous_endpoints_and_seal_raw_keys() {
         for base in [
             "https://name:fixture@host.invalid",
             "https://host.invalid/?key=fixture",
@@ -246,14 +449,14 @@ mod tests {
             );
         }
         for key in [
-            "fixture",
             "env:1BAD",
             "env:",
-            "vault:fixture",
+            "vault:",
             "env:key=value",
+            "bad key with space",
         ] {
             assert_eq!(
-                desktop_profile(
+                desktop_profile_with_secret(
                     "local",
                     ProviderKind::Ollama,
                     "model",
@@ -264,6 +467,54 @@ mod tests {
                 BAD_KEY
             );
         }
+        // normal pasted API key produces a vault: reference plus transient secret.
+        let (vault_profile, secret) = desktop_profile_with_secret(
+            "local",
+            ProviderKind::OpenAiResponses,
+            "glm-5.4",
+            "https://fixture.invalid/v1",
+            "sk-fixture-normal-key-1234",
+        )
+        .unwrap();
+        assert_eq!(
+            vault_profile.api_key_ref,
+            Some(SecretRef::Vault("profile.local".into()))
+        );
+        assert_eq!(secret.as_deref(), Some("sk-fixture-normal-key-1234"));
+        // sealing and resolving through AppRuntime keeps plaintext out of profile JSON.
+        let home = tempfile::tempdir().unwrap();
+        let app = AppRuntime::open_with(home.path(), Arc::new(MockTransport::default())).unwrap();
+        let mut sized = vault_profile.clone();
+        sized.context_window = Some(128_000);
+        sized.max_output_tokens = Some(16_384);
+        app.add_desktop_profile_with_key(sized.clone(), secret.as_deref())
+            .unwrap();
+        let stored_json = app
+            .database()
+            .get_json("llm_profiles", "local")
+            .unwrap()
+            .unwrap()
+            .to_string();
+        assert!(!stored_json.contains("sk-fixture-normal-key-1234"));
+        assert!(stored_json.contains("profile.local"));
+        let resolved = app
+            .credentials_resolver()
+            .resolve(sized.api_key_ref.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(resolved, "sk-fixture-normal-key-1234");
+        // output token limit greater than input context window is refused.
+        let mut bad_limits = sized.clone();
+        bad_limits.id = "too-wide-out".into();
+        bad_limits.context_window = Some(8_192);
+        bad_limits.max_output_tokens = Some(16_384);
+        assert_eq!(app.add_desktop_profile(bad_limits), Err(BAD_OUTPUT));
+        // removing the profile also deletes its sealed vault secret.
+        app.remove_desktop_profile(&sized).unwrap();
+        assert!(
+            app.credentials_resolver()
+                .resolve(&SecretRef::Vault("profile.local".into()))
+                .is_err()
+        );
         for provider in [
             ProviderKind::Ollama,
             ProviderKind::Anthropic,

@@ -44,9 +44,12 @@ enum Command {
         /// profiles with a higher priority are tried first after the head of a chain
         #[arg(long, default_value_t = 0)]
         priority: i32,
-        /// the context window of the model in tokens. a request that cannot fit is not sent to it
-        #[arg(long)]
+        /// the input context window of the model in tokens. a request that cannot fit is not sent to it
+        #[arg(long, alias = "input-tokens")]
         context_window: Option<u64>,
+        /// the maximum output tokens per completion reply
+        #[arg(long, alias = "output-tokens")]
+        max_output_tokens: Option<u32>,
     },
     #[command(about = "send a direct completion through llm")]
     Complete {
@@ -100,7 +103,7 @@ fn save(path: &PathBuf, configuration: &Configuration) -> Result<()> {
 fn kind(value: &str) -> Result<ProviderKind> {
     match value {
         "openai" => Ok(ProviderKind::OpenAi),
-        "responses" | "openai_responses" => Ok(ProviderKind::OpenAiResponses),
+        "responses" | "openai_responses" | "openai-responses" => Ok(ProviderKind::OpenAiResponses),
         "anthropic" => Ok(ProviderKind::Anthropic),
         "ollama" => Ok(ProviderKind::Ollama),
         "bedrock" | "bedrock_gateway" => Ok(ProviderKind::BedrockGateway),
@@ -149,6 +152,7 @@ async fn main() -> Result<()> {
             api_key_ref,
             priority,
             context_window,
+            max_output_tokens,
         } => {
             if id.is_empty() || model.is_empty() {
                 bail!("profile id and model are required");
@@ -169,6 +173,7 @@ async fn main() -> Result<()> {
                 timeout_ms: 120_000,
                 priority,
                 context_window,
+                max_output_tokens,
             };
             if let Some(index) = configuration
                 .profiles
