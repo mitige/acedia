@@ -1280,10 +1280,18 @@
       "behavior": "Extracts declared network targets from shell/tool JSON with bounded lexical scanners.",
       "invariants": "Unknown tools scanned by default; known local/platform/no-target list explicit. Bash detects URLs/IP:port/host:port/CIDR but not arbitrary bare filenames. Declared-target extraction is not proof against undeclared network access.",
       "integrations": "Bash, shell, Monitor, WebFetch, custom/MCP, deferred unwrapping.",
-      "acedia": "crates/acedia-core/src/guard.rs",
-      "state": "in_progress",
-      "verification": [],
-      "remaining": "a command names its targets through urls, host and port, and bare addresses. the bounded lexical scanners for tool json and the lists of known tools are missing"
+      "acedia": "crates/acedia-core/src/targets.rs",
+      "state": "implemented",
+      "verification": [
+        "acedia_core::targets::tests::a_target_is_read_from_a_url_a_name_an_address_or_a_range",
+        "acedia_core::targets::tests::a_command_names_its_targets_and_look_alikes_are_left_out",
+        "acedia_core::targets::tests::every_tool_that_may_name_a_target_is_read_and_the_others_are_not",
+        "acedia_core::targets::tests::a_range_is_granted_only_by_a_rule_that_covers_it_all",
+        "acedia_agent::runtime::tests::a_command_may_name_a_range_only_when_a_rule_holds_it_all",
+        "acedia_agent::runtime::tests::a_tool_that_names_a_target_in_its_input_is_gated_like_a_command"
+      ],
+      "remaining": null,
+      "note": "the readers of a command and of the input of a tool are ported with the cases of the reference. acedia refuses a shell expansion in a command before any target is read, so a command cannot hide a target behind a variable. the tool that records assets and the scan by nuclei hold their own targets against the scope and are not read a second time. a range that no rule holds whole cannot be granted by one request: the operator is told to add a rule for it"
     },
     {
       "id": "U079",

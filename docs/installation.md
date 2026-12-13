@@ -94,6 +94,22 @@ acedia --home /path/to/copy task posture
 
 the count is read from the stored tasks. it is read again on every change and every fifteen seconds, so a change made by another process is seen without reopening the desktop. when the stored tasks cannot be read, because another process changed them while the desktop was open, the panel says that the count is unavailable. it never shows a count of zero that it cannot vouch for. reopen the desktop to read the tasks again.
 
+### what a tool call declares as its target
+
+every tool call is read for the targets it declares, and each of them is held against the scope of the task before the tool runs.
+
+- **a web tool** names its target exactly, by its address.
+- **a command** is read for a URL with a scheme, an address, an address with a port, a name with a port, a range of addresses and the `/dev/tcp` paths. a bare name is not a target of a command, because a file name is a valid name.
+- **any other tool** that is not known to name no target has each string of its input read in the same way. the tools that read and write files, search, wait or change the records of the application are on a fixed list and are not read. a tool added later is gated by default.
+
+several forms that look like a target are left out on purpose: a version number such as `Chrome/156.0.0.0`, a file name, a time, a slice bound in code and an identifier with a subscript.
+
+an address written in another form is read as the address it names. `http://2130706433/`, `http://0x7f000001/` and `http://127.1/` all name `127.0.0.1`. a name in another writing becomes the name a lookup uses.
+
+a range of addresses is granted only by a rule of the scope that holds the whole of it, and is stopped by a deny rule that covers any part of it. a range that no rule holds cannot be granted by one request. the command then waits, and the reason names the range so that an operator can add a rule for it.
+
+this reads what a call declared. it does not prevent a connection that nothing declared. acedia refuses a shell expansion in a command before any target is read, so a command cannot hide a target behind a variable. a command that names a target may run only through the recording proxy of its task.
+
 ### decisions on tool calls
 
 every decision on a command is kept, newest last, up to two thousand of them. only the final decision of a call is kept: a command that a rule allowed and the target gate then stopped is one block. a command with no readable text, or one that was refused before any rule was consulted, leaves no entry.

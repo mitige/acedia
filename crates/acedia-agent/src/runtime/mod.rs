@@ -699,6 +699,55 @@ impl ToolRuntime {
     }
 
     /// executes one tool call for a role and records it as durable activity.
+    /// reads the targets a tool call declares and holds each against the
+    /// scope of its task. a target a rule denies stops the call. a target no
+    /// rule names needs a request the operator approves. this reads what the
+    /// call declared: it does not prevent a connection that nothing declared.
+    pub(crate) async fn gate_declared(
+        &self,
+        ctx: &ToolContext,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<(), ToolError> {
+        use acedia_core::guard::GateDecision;
+        let targets = acedia_core::targets::extract_targets(name, arguments);
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let task = self
+            .workspace
+            .read()
+            .tasks
+            .get(&ctx.task_id)
+            .map(|task| (task.scope.clone(), task.target_gate))
+            .ok_or_else(|| ToolError::NotAuthorized("unknown task".into()))?;
+        for target in &targets {
+            match acedia_core::targets::gate_target(&task.0, target, task.1) {
+                GateDecision::Deny => {
+                    return Err(ToolError::Denied(format!(
+                        "{} is denied by a scope rule",
+                        target.host
+                    )));
+                }
+                GateDecision::Ask => {
+                    crate::runtime::exec::approval_for_target(self, ctx, &target.host).await?;
+                    // a decision widened the scope. the rule is read again.
+                    let scope = self.workspace.read().tasks[&ctx.task_id].scope.clone();
+                    if acedia_core::targets::gate_target(&scope, target, task.1)
+                        != GateDecision::Allow
+                    {
+                        return Err(ToolError::Denied(format!(
+                            "{} needs operator approval before {name} may name it",
+                            target.host
+                        )));
+                    }
+                }
+                GateDecision::Allow => {}
+            }
+        }
+        Ok(())
+    }
+
     pub async fn call(&self, ctx: &ToolContext, name: &str, arguments: Value) -> ToolResult {
         let started = Instant::now();
         if let Err(error) = self.check_activity(ctx.task_id) {
@@ -734,11 +783,27 @@ impl ToolRuntime {
         let outcome = match admitted {
             Err(error) => Err(error),
             Ok(()) => {
-                let execution = self.dispatch(ctx, name, &arguments);
-                match tokio::time::timeout(self.limits.tool_timeout, execution).await {
-                    Ok(Ok(output)) => Ok(output),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(ToolError::Timeout),
+                // every tool that may name a target in its input is read,
+                // and each target is held against the scope of the task. the
+                // command tool reads its own command and gates itself.
+                // the nuclei scan holds its own targets against the scope.
+                let gated = if matches!(name, "bash" | "nuclei_scan")
+                    || acedia_core::targets::names_no_target(name)
+                {
+                    Ok(())
+                } else {
+                    self.gate_declared(ctx, name, &arguments).await
+                };
+                match gated {
+                    Err(error) => Err(error),
+                    Ok(()) => {
+                        let execution = self.dispatch(ctx, name, &arguments);
+                        match tokio::time::timeout(self.limits.tool_timeout, execution).await {
+                            Ok(Ok(output)) => Ok(output),
+                            Ok(Err(error)) => Err(error),
+                            Err(_) => Err(ToolError::Timeout),
+                        }
+                    }
                 }
             }
         };

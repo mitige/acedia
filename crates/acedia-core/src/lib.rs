@@ -11,6 +11,7 @@ pub mod judge;
 pub mod model;
 pub mod risk;
 pub mod store;
+pub mod targets;
 
 pub use evidence::{
     Evidence, EvidenceError, EvidenceStore, apply_verification, evidence_quotes_verified,

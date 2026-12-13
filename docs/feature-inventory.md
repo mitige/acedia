@@ -2,7 +2,7 @@
 
 parity source: `BaaRai/ARTEX@e847595863762a17a5772f5601dc235c467f15b2`. read the [source census](upstream-source-inventory.md) for exact boundaries and the [machine-readable mapping](feature-inventory.json) for test evidence.
 
-of 142 source-backed rows, 13 are `implemented` (u034, u047, u055, u076, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 92 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
+of 142 source-backed rows, 14 are `implemented` (u034, u047, u055, u076, u078, u081, u082, u083, u085, u099, u102, u123, u126 and u130), 91 are `in_progress` and 37 are `planned`. every row that is not implemented records what is missing. an existing destination can cover only part of a row or have no behavioral test yet. only observed passing tests that cover the full upstream contract justify `implemented`.
 
 | row | upstream subsystem | acedia code | state |
 | --- | --- | --- | --- |
@@ -83,7 +83,7 @@ of 142 source-backed rows, 13 are `implemented` (u034, u047, u055, u076, u081, u
 | U075 | `intercept/intercept.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U076 | `intercept/alwaysallow_denylist.go` | `crates/acedia-core/src/guard.rs` | implemented |
 | U077 | `intercept/persistence.go`, `db/intercept_persistence_seed.go` | `crates/acedia-core/src/guard.rs` | in_progress |
-| U078 | `intercept/target_extract.go`, `intercept/target.go` | `crates/acedia-core/src/guard.rs` | in_progress |
+| U078 | `intercept/target_extract.go`, `intercept/target.go` | `crates/acedia-core/src/targets.rs` | implemented |
 | U079 | `intercept/target_gate.go`, `intercept/target_request.go` | `crates/acedia-core/src/guard.rs` | in_progress |
 | U080 | `intercept/target_dial.go`, `intercept/target_redirect.go` | `crates/acedia-net/src/resolver.rs` | in_progress |
 | U081 | `guard/guard.go`, `intercept/closed_judge.go`, `intercept/intercept.go` | `crates/acedia-agent/src/runtime/exec.rs` | implemented |

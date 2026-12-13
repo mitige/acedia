@@ -1,8 +1,28 @@
-# checkpoint: decisions on tool calls and the narrower guard of the planner
+# checkpoint: the targets a tool call declares
 
-the working tree is based on `c47e95a`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
+the working tree is based on `3cebf22`, above the foundation `f90686f`. the local artex reference remains clean at `e847595863762a17a5772f5601dc235c467f15b2`. parity is incomplete.
 
 **before opening an existing home:** back up the stopped application and its original key together. a normal database open migrates to schema 3 even if you never save. a stored report update uses a newer sealed workspace format within schema 3. see [installation and recovery](<installation.md#before-opening-an-existing-home>).
+
+## the targets a tool call declares
+
+**a command was read for a target by a short rule of thumb, and no other tool was read at all.** the reference reads what a call declares with a set of careful rules. [they are ported now](<../crates/acedia-core/src/targets.rs>), with the cases of its own tests.
+
+- **what is read.** a web tool names its target exactly. a command is read for a URL with a scheme, an address, an address with a port, a name with a port, a range of addresses and the `/dev/tcp` paths. a bare name is not a target of a command, because a file name such as `x.py` is a valid name.
+- **every other tool is read too.** a tool that is not on the fixed list of tools which name no target has each string of its input read in the same way. a tool added later is gated by default. before this round only the command tool was read.
+- **what is left out on purpose.** a version number such as `Chrome/156.0.0.0`, a file name, a time, a slice bound in code and an identifier with a subscript. each of them looks like an address or a name with a port.
+- **other writings of one target.** `http://2130706433/`, `http://0x7f000001/` and `http://127.1/` all name `127.0.0.1`. a name in another writing becomes the name a lookup uses.
+- **a range.** a range of addresses is granted only by a rule that holds the whole of it, and is stopped by a deny rule that covers any part of it. a range that no rule holds cannot be granted by one request. the command waits and the reason names the range, so that an operator can add a rule for it.
+
+**two faults of my own were found by the tests.** a helper that decides whether a token really ends gave the wrong answer for a dot that continues a number, so the first four parts of a five-part token were read as an address. and the mask of a range of the fourth version was built across all the bits of the stored number, where the address uses only the low ones. every range then appeared to overlap every other one. the test of ranges was weak enough to pass with that fault. it now holds cases that separate the networks.
+
+**three existing tests refused the first version of the wider gate, each for a good reason.** the scan by nuclei holds its own targets against the scope, and it met the general gate before its own rules. the tool that records assets checks each value against the scope itself, and the general gate asked a second time about a URL among the values. both are now left to their own rules. the shell tools that send text to a session are read, as the reference reads them.
+
+**what this is and what it is not.** it reads what a call declared. it does not prevent a connection that nothing declared. acedia refuses a shell expansion in a command before any target is read, so a command cannot hide a target behind a variable. a command that names a target may run only through the recording proxy of its task.
+
+**what was observed.** [four tests of the reading](<../crates/acedia-core/src/targets.rs>) took the cases of the reference: a target in each of its written forms, some fifty commands with every look-alike, the reading of each tool, and the gate for a range. [two tool tests](<../crates/acedia-agent/src/runtime/tests.rs>) saw a command name a range that a rule holds and one that a deny rule stops, and saw a tool that no list knows get gated like a command.
+
+the inventory now counts 14 implemented rows, 91 in progress and 37 planned. [u078](<feature-inventory.md>) is the fourteenth.
 
 ## decisions on tool calls and the narrower guard of the planner
 
@@ -443,7 +463,7 @@ a [mock worker](<../crates/acedia-runtime/src/tests/finding_reports.rs#L101-L179
 ## observed checks
 
 - nine rust crates form one cargo workspace. `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace` pass offline.
-- 504 tests passed with no failures or ignores: 103 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 90 agent, 76 runtime, 87 ui, 18 cli integration and 19 verifier tests. all 499 from the previous checkpoint still passed, with five additions and one brought in line with the gate of a task. one test runs the installed nuclei engine and is skipped where none is installed. stored finding reports added 30 to the 314 from task selection. earlier totals were 276 for archives, 256 for approvals, 233 for activity and 209 for local evidence. only local fixtures and mocks were used.
+- 510 tests passed with no failures or ignores: 107 core, 67 network, 7 local laboratory, 13 integrations, 24 standalone llm, 92 agent, 76 runtime, 87 ui, 18 cli integration and 19 verifier tests. all 504 from the previous checkpoint still passed, with six additions and one strengthened to separate the networks of a range. one test runs the installed nuclei engine and is skipped where none is installed.
 - the first debug and release findings images differed: the coverage graph used random ids for the layout, and two labels overlapped. the new tests also reproduced a crash for a task with no company assets. both regressions now pass. [coverage layout and tests](<../crates/acedia-ui/src/graph.rs#L121-L373>) use stable asset ordering, ignore foreign edges and allow rows to extend down the scrollable panel when labels would overlap. the asset and coverage labels omit url credentials, queries and fragments. this does not sanitize arbitrary free text or other views.
 
 ## prior runtime and installed checks
@@ -483,7 +503,7 @@ the earlier checkpoints cover stream recording (`acb6404`), har transfer (`13e06
 
 ## what is not established
 
-of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 571 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 604 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
+of the 142 rows, 6 are marked implemented: received archive verification (u055), the denylist for persistent allow rules (u076), the risk of a pending request (u083), the chain of models with its breakers (u099), the local test laboratory (u123) and the proof of a cors claim (u126). 99 are in progress and 37 are planned. every row that is not implemented records what is missing. the [machine-readable inventory](<feature-inventory.json>) now has 577 references in its rows and 33 more for seven [additions beyond upstream](<feature-inventory.md#additions-beyond-upstream>). all 610 matched passing test names by suffix, including repeated references and tests of explicit refusal. no row changed status: the inventory keeps 6 implemented rows, 99 in progress and 37 planned. see the [unfinished list](<feature-inventory.md#unfinished-behavior>).
 
 - the desktop checks ordinary lifecycle changes, not arbitrary in-process mutation or reuse of identical ids and metadata. it has no global admission queue, delayed intent scheduling or full record navigation. the conversation with the main agent is stored and answered, with no streaming reply. the session engine steps one task at a time in one thread. a task that reaches its budget reserve runs one closing round and then settles, and a task whose goals are all met settles once no work is running or waiting. either way it records one outcome event. a settled task can be reopened once it has an open goal and budget left. an idle or failing task is reported and left alone, not resolved. a started task makes model calls until it is paused, settles or is stopped. revision conflicts surface on operations and refresh, not continuously. the traffic panel is neither an authenticated index nor a body-access audit.
 - report publication does not commit the file and database in one transaction. it holds a sqlite writer reservation while checking and writing the file, which can delay other writers. it assumes a trusted local account and does not guard against every possible directory race, power failure or malicious markdown. exporting a file adds no audit entry. saving a report update does. the cli opens the normal runtime, which can run migration and receipt recovery.
@@ -507,7 +527,11 @@ of the 142 rows, 6 are marked implemented: received archive verification (u055),
 
 ## verified installation and release checks
 
-[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. the approvals scene changed because the panel has a `decisions` view. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `77c61bcca73a0234dd2eea84d637cd04bb391372280331eb307ff92888c10abb`. the llm and verifier hashes did not change. the installer repeated the same 504 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+[verification](<../scripts/verify-inner.sh>) compared the same twelve rune scenes. none changed: this round altered what a tool call is read for, and nothing that is drawn. after [installation](<../scripts/install.sh>), all twelve installed snapshots matched both builds byte for byte. the [release and installed hashes](<../results/installation-hashes.txt>) matched for each of the three executables. the desktop now has sha-256 `e8ef101363a15aefa06447737295cbfd8beb948b022f2ee7dc62a7009b9e18dc`. the llm and verifier hashes did not change. the installer repeated the same 510 tests before copying binaries. the installed launcher's default snapshot matched the verified dark scene.
+
+## previous installation: decisions on tool calls and the narrower guard of the planner
+
+the earlier verification compared the same twelve rune scenes. the approvals scene had changed with the `decisions` view. after installation, all twelve installed snapshots matched both builds byte for byte. the desktop had sha-256 `77c61bcca73a0234dd2eea84d637cd04bb391372280331eb307ff92888c10abb`. the installer repeated 504 tests before copying binaries.
 
 ## previous installation: a judge for a command that no rule decides
 

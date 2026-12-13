@@ -529,23 +529,12 @@ fn resolve_program(program: &str, development: bool) -> Option<PathBuf> {
     candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
-/// network targets a command names: urls, host:port, bare addresses.
-fn declared_targets(argv: &[String]) -> Vec<String> {
-    let mut targets = Vec::new();
-    for token in argv.iter().skip(1) {
-        let token =
-            token.trim_matches(|character| matches!(character, '"' | '\'' | ',' | ')' | '('));
-        if let Some(host) = scope_host(token)
-            && (token.contains("://")
-                || token.contains(':')
-                || host.parse::<std::net::IpAddr>().is_ok())
-        {
-            targets.push(host);
-        }
-    }
-    targets.sort();
-    targets.dedup();
-    targets
+/// the network targets a command declares: a URL with a scheme, an address,
+/// an address with a port, a name with a port, a range and the `/dev/tcp`
+/// paths. a bare name is not a target of a command. this is what the command
+/// declared: a command can hide its target.
+fn declared_targets(command: &str) -> Vec<acedia_core::targets::Target> {
+    acedia_core::targets::scan_command(command)
 }
 
 /// a prior operator decision for the same tool input; approvals are reused
@@ -799,22 +788,30 @@ async fn gated_bash(
     args: &Value,
     development: bool,
 ) -> Result<HandlerOutput, ToolError> {
-    let targets = declared_targets(&single.argv);
-    for host in &targets {
-        match evaluate_scope(&task.scope, host, task.target_gate) {
+    let command = text(args, "command").unwrap_or_default();
+    let targets = declared_targets(command);
+    for target in &targets {
+        match acedia_core::targets::gate_target(&task.scope, target, task.target_gate) {
             GateDecision::Deny => {
                 return Err(ToolError::Denied(format!(
-                    "{host} is denied by a scope rule"
+                    "{} is denied by a scope rule",
+                    target.host
                 )));
             }
             GateDecision::Ask => {
-                let approved = approval_for_target(runtime, ctx, host).await.is_ok();
+                let approved = approval_for_target(runtime, ctx, &target.host)
+                    .await
+                    .is_ok();
                 // a decision widened the scope. the rule is read again before
                 // the command goes on.
                 let scope = runtime.workspace.read().tasks[&ctx.task_id].scope.clone();
-                if !(approved && evaluate_scope(&scope, host, true) == GateDecision::Allow) {
+                if !(approved
+                    && acedia_core::targets::gate_target(&scope, target, task.target_gate)
+                        == GateDecision::Allow)
+                {
                     return Err(ToolError::Denied(format!(
-                        "{host} needs operator approval before a command may name it"
+                        "{} needs operator approval before a command may name it",
+                        target.host
                     )));
                 }
             }
@@ -834,7 +831,11 @@ async fn gated_bash(
             if !development {
                 return Err(ToolError::Capability(format!(
                     "network commands need an isolated network namespace that reaches only the egress proxy; use the http tool for {}",
-                    targets.join(", ")
+                    targets
+                        .iter()
+                        .map(|target| target.host.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )));
             }
             Some(url)
@@ -842,7 +843,11 @@ async fn gated_bash(
         (false, None) => {
             return Err(ToolError::Capability(format!(
                 "network commands need the scoped egress proxy, which is not configured; use the http tool for {}",
-                targets.join(", ")
+                targets
+                    .iter()
+                    .map(|target| target.host.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         (true, _) => None,

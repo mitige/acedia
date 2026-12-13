@@ -3205,3 +3205,181 @@ async fn results_of_commands_are_counted_by_their_class() {
     let counts = counts();
     assert_eq!(counts.values().sum::<u64>(), 3);
 }
+
+#[tokio::test]
+async fn a_command_may_name_a_range_only_when_a_rule_holds_it_all() {
+    let transport = Arc::new(MockTransport::default());
+    let allow = InterceptRule::argv(RuleEffect::Allow, &["printf"]);
+    let fixture = judged_fixture(transport.clone(), vec![allow]);
+    fixture.runtime.set_judge(None);
+    {
+        let mut workspace = fixture.workspace.write();
+        // the task may reach the whole loopback range, and may not reach one
+        // part of it.
+        let task = workspace.tasks.get_mut(&fixture.task_id).unwrap();
+        task.scope
+            .push(acedia_core::ScopeRule::allow("cidr:127.0.0.0/8"));
+        task.scope
+            .push(acedia_core::ScopeRule::deny("cidr:127.0.1.0/24"));
+    }
+    // a command that names no target needs no proxy and goes on.
+    let bare = run(&fixture, "printf app.example.test").await;
+    assert!(bare.ok && !bare.held, "{}", bare.output);
+    // acedia goes further than reading a command: an expansion is refused
+    // before any target is read, so a command cannot hide one behind a
+    // variable.
+    let expansion = run(&fixture, "printf http://$HOST/x").await;
+    assert!(!expansion.ok);
+    assert!(
+        expansion.output.contains("shell expansion"),
+        "{}",
+        expansion.output
+    );
+    // a range a rule holds whole goes past the gate. it still needs the
+    // recording proxy, which this fixture does not have.
+    let covered = run(&fixture, "printf 127.0.0.0/24").await;
+    assert!(!covered.ok);
+    assert!(
+        covered
+            .output
+            .contains("network commands need the scoped egress proxy"),
+        "{}",
+        covered.output
+    );
+    // a narrower part of that range is held back by the deny rule.
+    let denied = run(&fixture, "printf 127.0.1.0/25").await;
+    assert!(!denied.ok);
+    assert!(
+        denied
+            .output
+            .contains("127.0.1.0/25 is denied by a scope rule"),
+        "{}",
+        denied.output
+    );
+    // a range no rule holds needs an operator. a range cannot be granted by
+    // one request, so the operator is told and no rule is added.
+    let outside = run(&fixture, "printf 10.0.0.0/24").await;
+    assert!(!outside.ok);
+    assert!(
+        outside
+            .output
+            .contains("10.0.0.0/24 needs operator approval before a command may name it"),
+        "{}",
+        outside.output
+    );
+    {
+        let ws = fixture.workspace.read();
+        assert!(
+            !ws.approvals
+                .values()
+                .any(|request| request.target.as_deref() == Some("10.0.0.0/24"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_names_a_target_in_its_input_is_gated_like_a_command() {
+    let transport = Arc::new(MockTransport::default());
+    let fixture = judged_fixture(transport.clone(), vec![]);
+    fixture.runtime.set_judge(None);
+    let ctx = fixture.worker();
+    // a tool added later, which no list knows, has its input read.
+    let allowed = fixture
+        .runtime
+        .gate_declared(
+            &ctx,
+            "mcp__scan__run",
+            &json!({"target": "http://127.0.0.1/"}),
+        )
+        .await;
+    assert!(allowed.is_ok());
+    // a host a rule denies stops the call, and no request is opened.
+    let denied = fixture
+        .runtime
+        .gate_declared(
+            &ctx,
+            "mcp__scan__run",
+            &json!({"opts": {"host": "http://blocked.test/"}}),
+        )
+        .await;
+    assert!(
+        matches!(&denied, Err(ToolError::Denied(reason)) if reason.contains("blocked.test is denied by a scope rule")),
+        "{denied:?}"
+    );
+    // a host no rule names needs a request the operator approves.
+    let asked = fixture
+        .runtime
+        .gate_declared(
+            &ctx,
+            "mcp__scan__run",
+            &json!({"target": "http://10.0.0.9/"}),
+        )
+        .await;
+    assert!(
+        matches!(asked, Err(ToolError::ApprovalPending(_))),
+        "{asked:?}"
+    );
+    assert!(
+        fixture
+            .workspace
+            .read()
+            .approvals
+            .values()
+            .any(|request| request.target.as_deref() == Some("10.0.0.9"))
+    );
+    // once the operator approves it, the call goes past the gate.
+    let review = {
+        let ws = fixture.workspace.read();
+        ws.approvals
+            .values()
+            .find(|request| request.target.as_deref() == Some("10.0.0.9"))
+            .unwrap()
+            .clone()
+    };
+    fixture
+        .runtime
+        .workspace
+        .write()
+        .approvals
+        .get_mut(&review.id)
+        .unwrap()
+        .decide(true, "operator");
+    fixture
+        .runtime
+        .workspace
+        .write()
+        .apply_approved_scope(review.id)
+        .unwrap();
+    let again = fixture
+        .runtime
+        .gate_declared(
+            &ctx,
+            "mcp__scan__run",
+            &json!({"target": "http://10.0.0.9/"}),
+        )
+        .await;
+    assert!(again.is_ok(), "{again:?}");
+    // a web tool names its target exactly. a tool known to name no target
+    // is not read, whatever its input holds.
+    let unread = fixture
+        .runtime
+        .gate_declared(
+            &ctx,
+            "insert_assets",
+            &json!({"assets": [{"value": "http://10.0.0.8/"}]}),
+        )
+        .await;
+    assert!(unread.is_ok());
+    let web = fixture
+        .runtime
+        .gate_declared(
+            &ctx,
+            "webfetch",
+            &json!({"url": "http://blocked.test/", "prompt": "see http://127.0.0.1/"}),
+        )
+        .await;
+    assert!(
+        matches!(&web, Err(ToolError::Denied(reason)) if reason.contains("blocked.test")),
+        "{web:?}"
+    );
+}
